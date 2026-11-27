@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { Decision, AcademicTerm, AuditLog } from '../models/index.js';
+import { Decision, AuditLog } from '../models/index.js';
+import { resolveClubActiveTerm } from '../services/rbacService.js';
 
 const decisionSchema = z.object({
   title: z.string().min(3),
@@ -21,8 +22,7 @@ const decisionSchema = z.object({
 export async function listDecisions(req, res, next) {
   try {
     const decisions = await Decision.find({
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
     })
       .populate('recordedById', 'fullName email avatarUrl')
       .populate('academicTermId', 'name')
@@ -40,16 +40,24 @@ export async function listDecisions(req, res, next) {
 export async function recordDecision(req, res, next) {
   try {
     const data = decisionSchema.parse(req.body);
+    const club = req.club;
+    const clubCampusId = club.campusId || null;
 
-    const currentTerm = await AcademicTerm.findOne({
-      campusId: req.campusId,
-      isCurrent: true,
-    });
+    const currentTerm = await resolveClubActiveTerm(club);
+    if (!currentTerm) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'NO_ACTIVE_ACADEMIC_TERM',
+          message: 'No active academic term is configured for this organization.',
+        },
+      });
+    }
 
     const decision = await Decision.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
-      academicTermId: currentTerm ? currentTerm._id : null,
+      campusId: clubCampusId,
+      clubId: club._id,
+      academicTermId: currentTerm._id,
       recordedById: req.user._id,
       title: data.title,
       summary: data.summary,
@@ -60,8 +68,8 @@ export async function recordDecision(req, res, next) {
     });
 
     await AuditLog.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: club._id,
       actorId: req.user._id,
       action: 'DECISION_RECORDED',
       targetType: 'Decision',

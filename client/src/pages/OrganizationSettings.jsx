@@ -22,6 +22,8 @@ export function OrganizationSettings() {
   const [club, setClub] = useState(null);
   const [members, setMembers] = useState([]);
   const [terms, setTerms] = useState([]);
+  const [hasJoinCode, setHasJoinCode] = useState(false);
+  const [revealedJoinCode, setRevealedJoinCode] = useState('');
 
   const [form, setForm] = useState({
     name: '',
@@ -52,6 +54,7 @@ export function OrganizationSettings() {
         const json = await clubRes.json();
         const c = json.data.club;
         setClub(c);
+        setHasJoinCode(Boolean(c.hasJoinCode));
         setForm({
           name: c.name || '',
           shortName: c.shortName || '',
@@ -59,7 +62,7 @@ export function OrganizationSettings() {
           description: c.description || '',
           visibility: c.visibility || 'PUBLIC_CAMPUS',
           joinPolicy: c.joinPolicy || 'REQUEST_APPROVAL',
-          joinCode: c.joinCode || '',
+          joinCode: '',
           website: c.website || '',
           contactEmail: c.contactEmail || '',
           activeTermId: c.activeTermId?._id || c.activeTermId || '',
@@ -215,12 +218,71 @@ export function OrganizationSettings() {
               { value: 'INVITE_ONLY', label: 'Invite Only' },
             ]}
           />
-          <Input
-            label="Join Code"
-            value={form.joinCode}
-            disabled={!canManageSettings}
-            onChange={(e) => setForm((p) => ({ ...p, joinCode: e.target.value.toUpperCase() }))}
-          />
+          <div className="space-y-1.5">
+            <Input
+              label={hasJoinCode ? 'Join Code (Active — hashed on server)' : 'Join Code'}
+              value={form.joinCode}
+              disabled={!canManageSettings}
+              placeholder={hasJoinCode ? 'Enter new code to replace' : 'e.g. CLUB26'}
+              onChange={(e) => setForm((p) => ({ ...p, joinCode: e.target.value.toUpperCase() }))}
+            />
+            {canManageSettings && (
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  className="text-brand-600 hover:underline font-medium"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch(`/api/v1/clubs/${clubId}/join-code/rotate`, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(form.joinCode.trim() ? { joinCode: form.joinCode.trim() } : {}),
+                      });
+                      const json = await res.json();
+                      if (!res.ok) throw new Error(json.error?.message || 'Failed to rotate join code.');
+                      setRevealedJoinCode(json.data.joinCode);
+                      setHasJoinCode(true);
+                      setForm((p) => ({ ...p, joinCode: '' }));
+                      addToast(`New join code: ${json.data.joinCode} (copy now — stored hashed)`, 'success');
+                    } catch (err) {
+                      addToast(err.message, 'error');
+                    }
+                  }}
+                >
+                  {hasJoinCode ? 'Rotate code' : 'Generate code'}
+                </button>
+                {hasJoinCode && (
+                  <button
+                    type="button"
+                    className="text-coral-600 hover:underline font-medium"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch(`/api/v1/clubs/${clubId}/join-code`, {
+                          method: 'DELETE',
+                          credentials: 'include',
+                        });
+                        const json = await res.json();
+                        if (!res.ok) throw new Error(json.error?.message || 'Failed to revoke join code.');
+                        setHasJoinCode(false);
+                        setRevealedJoinCode('');
+                        addToast('Join code revoked.', 'success');
+                      } catch (err) {
+                        addToast(err.message, 'error');
+                      }
+                    }}
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
+            )}
+            {revealedJoinCode && (
+              <p className="text-[11px] font-mono text-emerald-700 bg-emerald-50 px-2 py-1 rounded">
+                New code (shown once): {revealedJoinCode}
+              </p>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

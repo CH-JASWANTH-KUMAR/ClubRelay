@@ -84,6 +84,13 @@ const clubInvitationSchema = new mongoose.Schema(
 );
 
 clubInvitationSchema.index({ clubId: 1, email: 1, status: 1 });
+clubInvitationSchema.index(
+  { clubId: 1, email: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'PENDING' },
+  }
+);
 
 export const ClubInvitation = mongoose.model('ClubInvitation', clubInvitationSchema);
 

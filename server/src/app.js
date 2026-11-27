@@ -23,6 +23,30 @@ import { errorHandler } from './middleware/errorHandler.js';
 
 const app = express();
 
+/**
+ * Configure explicit trusted-proxy behavior so Express and rate limiters resolve
+ * client IPs cleanly behind a single reverse proxy (e.g. Vercel / Nginx) without
+ * blindly trusting spoofed client X-Forwarded-For chains (never sets `true`).
+ */
+export function resolveTrustProxySetting(nodeEnv = env.NODE_ENV, rawTrustProxy = env.TRUST_PROXY, isVercel = Boolean(process.env.VERCEL)) {
+  if (typeof rawTrustProxy === 'string' && rawTrustProxy.trim().length > 0) {
+    const val = rawTrustProxy.trim().toLowerCase();
+    if (val === 'false' || val === '0' || val === 'off') return false;
+    if (val === 'true') {
+      // Never blindly trust all hops; clamp to 1 reverse-proxy hop for rate-limit safety
+      return 1;
+    }
+    if (/^\d+$/.test(val)) {
+      return Math.max(0, Number.parseInt(val, 10));
+    }
+    // Named subnets / explicit IPs / CIDRs (e.g. "loopback", "10.0.0.0/8")
+    return rawTrustProxy.trim();
+  }
+  return nodeEnv === 'production' || isVercel ? 1 : false;
+}
+
+app.set('trust proxy', resolveTrustProxySetting());
+
 app.use(
   helmet({
     contentSecurityPolicy: false,

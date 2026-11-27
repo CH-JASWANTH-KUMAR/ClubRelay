@@ -58,6 +58,13 @@ const clubJoinRequestSchema = new mongoose.Schema(
 );
 
 clubJoinRequestSchema.index({ clubId: 1, userId: 1, status: 1 });
+clubJoinRequestSchema.index(
+  { clubId: 1, userId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'PENDING' },
+  }
+);
 
 export const ClubJoinRequest = mongoose.model('ClubJoinRequest', clubJoinRequestSchema);
 

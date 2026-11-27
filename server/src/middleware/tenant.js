@@ -63,7 +63,8 @@ function attachAccessContext(req, access) {
   } else if (access.isAssignedFaculty) {
     req.userClubRole = 'FACULTY_COORDINATOR';
   } else {
-    req.userClubRole = access.legacyRoleEquivalent || 'GENERAL_MEMBER';
+    // Only set for genuine unmigrated legacy Membership records; null for CUSTOM roles.
+    req.userClubRole = access.legacyRoleEquivalent || null;
   }
 }
 
@@ -221,19 +222,21 @@ export function requireClubRole(minRole = 'GENERAL_MEMBER', options = { allowCam
       }
 
       const requiredRank = ROLE_HIERARCHY[minRole] || 0;
-      const legacyRank = access.legacyMembership
+      const isGenuineLegacy =
+        access.assignments.length === 0 &&
+        access.club?.structureMode !== 'CUSTOM' &&
+        Boolean(access.legacyMembership?.clubRole);
+      const legacyRank = isGenuineLegacy
         ? ROLE_HIERARCHY[access.legacyMembership.clubRole] || 0
         : 0;
-      const derivedRank = ROLE_HIERARCHY[access.legacyRoleEquivalent] || 0;
 
-      // In CUSTOM position mode, explicit capability match or equivalent rank determines privilege.
+      // Custom positions resolve strictly via explicit capability match (never derived legacy rank inflation).
       const neededCaps = ROLE_MINIMUM_PERMISSION[minRole] || ['club.view_overview'];
       const hasCustomCap = neededCaps.some((cap) => access.capabilities.has(cap));
 
-      const hasRank =
-        access.assignments.length > 0
-          ? hasCustomCap || access.isWorkspaceOwner
-          : Math.max(legacyRank, derivedRank) >= requiredRank || hasCustomCap;
+      const hasRank = isGenuineLegacy
+        ? legacyRank >= requiredRank || hasCustomCap
+        : hasCustomCap;
 
       if (!hasRank) {
         return res.status(403).json({

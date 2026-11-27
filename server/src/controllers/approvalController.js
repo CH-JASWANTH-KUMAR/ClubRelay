@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { Approval, Event, Club, Membership, ClubMembership, Notification, AuditLog } from '../models/index.js';
+import { Approval, Event, Club, AuditLog, Notification } from '../models/index.js';
 import { verifyFacultyReviewerForClub } from '../middleware/tenant.js';
+import { resolveClubAccess } from '../services/rbacService.js';
 
 const reviewSchema = z.object({
   decision: z.enum(['APPROVED', 'MODIFICATIONS_REQUESTED', 'REJECTED']),
@@ -158,49 +159,21 @@ export async function reviewProposal(req, res, next) {
 
 export async function listEventApprovals(req, res, next) {
   try {
-    const event = await Event.findOne({
-      _id: req.params.eventId,
-      campusId: req.campusId,
-    }).populate('clubId');
+    const event = await Event.findById(req.params.eventId).populate('clubId');
 
-    if (!event) {
+    if (!event || !event.clubId) {
       return res.status(404).json({
         success: false,
-        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your campus.' },
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
       });
     }
 
-    const club = event.clubId;
-    const isCampusAdmin = req.user.campusRole === 'CAMPUS_ADMIN';
-    const isAssignedFaculty =
-      req.user.campusRole === 'FACULTY_COORDINATOR' &&
-      club?.facultyCoordinatorId &&
-      club.facultyCoordinatorId.toString() === req.user._id.toString();
+    const access = await resolveClubAccess(req.user, event.clubId, {
+      allowCampusAdmin: true,
+      allowAssignedFaculty: true,
+    });
 
-    let isMember = false;
-    if (!isCampusAdmin && !isAssignedFaculty) {
-      const [legacyM, customM] = await Promise.all([
-        Membership.findOne({
-          campusId: req.campusId,
-          clubId: club?._id || club,
-          userId: req.user._id,
-          status: 'ACTIVE',
-        }),
-        ClubMembership.findOne({
-          clubId: club?._id || club,
-          userId: req.user._id,
-          status: 'ACTIVE',
-        }),
-      ]);
-      const suspended = await ClubMembership.exists({
-        clubId: club?._id || club,
-        userId: req.user._id,
-        status: { $in: ['SUSPENDED', 'LEFT'] },
-      });
-      isMember = Boolean(!suspended && (legacyM || customM));
-    }
-
-    if (!isCampusAdmin && !isAssignedFaculty && !isMember) {
+    if (!access.allowed || !access.capabilities.has('events.view')) {
       return res.status(403).json({
         success: false,
         error: {
@@ -212,7 +185,7 @@ export async function listEventApprovals(req, res, next) {
 
     const approvals = await Approval.find({
       eventId: event._id,
-      campusId: req.campusId,
+      clubId: event.clubId._id || event.clubId,
     })
       .populate('reviewerId', 'fullName email')
       .sort({ createdAt: -1 });

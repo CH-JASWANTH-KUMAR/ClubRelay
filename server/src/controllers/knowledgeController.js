@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { KnowledgeItem, AcademicTerm, AuditLog } from '../models/index.js';
+import { KnowledgeItem, AuditLog } from '../models/index.js';
+import { resolveClubActiveTerm } from '../services/rbacService.js';
 
 const createKnowledgeSchema = z.object({
   title: z.string().min(3),
@@ -27,8 +28,7 @@ const updateKnowledgeSchema = z.object({
 export async function listKnowledge(req, res, next) {
   try {
     const filter = {
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
       isArchived: false,
     };
 
@@ -58,16 +58,24 @@ export async function listKnowledge(req, res, next) {
 export async function createKnowledge(req, res, next) {
   try {
     const data = createKnowledgeSchema.parse(req.body);
+    const club = req.club;
+    const clubCampusId = club.campusId || null;
 
-    const currentTerm = await AcademicTerm.findOne({
-      campusId: req.campusId,
-      isCurrent: true,
-    });
+    const currentTerm = await resolveClubActiveTerm(club);
+    if (!currentTerm) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'NO_ACTIVE_ACADEMIC_TERM',
+          message: 'No active academic term is configured for this organization.',
+        },
+      });
+    }
 
     const item = await KnowledgeItem.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
-      academicTermId: currentTerm ? currentTerm._id : null,
+      campusId: clubCampusId,
+      clubId: club._id,
+      academicTermId: currentTerm._id,
       authorId: req.user._id,
       title: data.title,
       category: data.category,
@@ -85,8 +93,8 @@ export async function createKnowledge(req, res, next) {
     });
 
     await AuditLog.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: club._id,
       actorId: req.user._id,
       action: 'KNOWLEDGE_CREATED',
       targetType: 'KnowledgeItem',
@@ -107,8 +115,7 @@ export async function getKnowledge(req, res, next) {
   try {
     const item = await KnowledgeItem.findOne({
       _id: req.params.id,
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      clubId: req.club._id,
     })
       .populate('authorId', 'fullName email avatarUrl department')
       .populate('academicTermId', 'name')
@@ -136,8 +143,7 @@ export async function updateKnowledge(req, res, next) {
 
     const item = await KnowledgeItem.findOne({
       _id: req.params.id,
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      clubId: req.club._id,
     });
 
     if (!item) {
@@ -165,8 +171,8 @@ export async function updateKnowledge(req, res, next) {
     await item.save();
 
     await AuditLog.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: req.club.campusId || null,
+      clubId: req.club._id,
       actorId: req.user._id,
       action: 'KNOWLEDGE_UPDATED',
       targetType: 'KnowledgeItem',

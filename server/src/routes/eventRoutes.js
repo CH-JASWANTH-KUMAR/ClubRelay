@@ -25,7 +25,7 @@ router.get(
 );
 router.post(
   '/clubs/:clubId/events',
-  requireClubPermission(['events.create'], { allowCampusAdmin: true, errorCode: 'INSUFFICIENT_CLUB_ROLE' }),
+  requireClubPermission(['events.create'], { allowCampusAdmin: false, errorCode: 'INSUFFICIENT_CLUB_ROLE' }),
   createEvent
 );
 

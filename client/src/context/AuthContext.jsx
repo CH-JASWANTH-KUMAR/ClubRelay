@@ -1,5 +1,112 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
+const CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS = new Set([
+  'club.view_overview',
+  'club.manage_settings',
+  'club.manage_structure',
+  'club.manage_terms',
+  'club.transfer_ownership',
+  'members.view',
+  'members.view_sensitive',
+  'members.invite',
+  'members.approve_requests',
+  'members.manage',
+  'members.assign_positions',
+  'events.view',
+  'projects.view',
+  'tasks.view',
+  'knowledge.view',
+  'contacts.view',
+  'decisions.view',
+  'announcements.view',
+  'reports.view',
+  'reports.export',
+  'handover.view',
+  'handover.manage_all',
+  'handover.approve',
+]);
+
+const LEGACY_ROLE_FALLBACK_PERMISSIONS = {
+  SECRETARY: new Set([
+    'club.view_overview',
+    'club.manage_settings',
+    'club.manage_structure',
+    'club.manage_terms',
+    'members.view',
+    'members.view_sensitive',
+    'members.invite',
+    'members.approve_requests',
+    'members.manage',
+    'members.assign_positions',
+    'events.view',
+    'events.create',
+    'events.edit',
+    'events.delete',
+    'events.submit_for_approval',
+    'events.approve_internal',
+    'projects.view',
+    'projects.create',
+    'projects.edit',
+    'projects.assign_tasks',
+    'tasks.view',
+    'tasks.manage',
+    'tasks.update_own',
+    'knowledge.view',
+    'knowledge.create',
+    'knowledge.edit',
+    'contacts.view',
+    'contacts.create',
+    'contacts.edit',
+    'decisions.view',
+    'decisions.record',
+    'announcements.view',
+    'announcements.publish',
+    'reports.view',
+    'reports.export',
+    'handover.view',
+    'handover.manage_own',
+  ]),
+  CORE_TEAM: new Set([
+    'club.view_overview',
+    'members.view',
+    'events.view',
+    'events.create',
+    'events.edit',
+    'events.submit_for_approval',
+    'projects.view',
+    'projects.create',
+    'projects.edit',
+    'projects.assign_tasks',
+    'tasks.view',
+    'tasks.manage',
+    'tasks.update_own',
+    'knowledge.view',
+    'knowledge.create',
+    'knowledge.edit',
+    'contacts.view',
+    'contacts.create',
+    'contacts.edit',
+    'decisions.view',
+    'announcements.view',
+    'reports.view',
+    'handover.view',
+    'handover.manage_own',
+  ]),
+  GENERAL_MEMBER: new Set([
+    'club.view_overview',
+    'members.view',
+    'events.view',
+    'projects.view',
+    'tasks.view',
+    'tasks.update_own',
+    'knowledge.view',
+    'contacts.view',
+    'decisions.view',
+    'announcements.view',
+    'reports.view',
+  ]),
+};
+
 export const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
@@ -127,22 +234,47 @@ export function AuthProvider({ children }) {
   const hasClubCapability = useCallback(
     (capability, targetClubId) => {
       if (!user) return false;
-      if (user.campusRole === 'CAMPUS_ADMIN') return true;
       const membership = getMembershipForClub(targetClubId);
-      if (!membership) return false;
-      if (Array.isArray(membership.capabilities)) {
-        return membership.capabilities.includes(capability);
+
+      // Explicit resolved server capability array is always authoritative for club members/owners
+      if (membership && Array.isArray(membership.capabilities)) {
+        if (membership.capabilities.includes(capability)) return true;
       }
-      // Fallback for unit-test mocks without explicit capabilities array
+
+      // Campus Admin gets ONLY explicit campus governance permissions on same-campus clubs
+      if (user.campusRole === 'CAMPUS_ADMIN') {
+        const userCampusId = user.campusId?._id || user.campusId || null;
+        const clubObj =
+          membership?.clubId ||
+          (activeClub && (!targetClubId || activeClub._id === targetClubId) ? activeClub : null);
+        const clubCampusId = clubObj?.campusId?._id || clubObj?.campusId || null;
+        if (
+          userCampusId &&
+          clubCampusId &&
+          userCampusId.toString() === clubCampusId.toString() &&
+          CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS.has(capability)
+        ) {
+          return true;
+        }
+        return false;
+      }
+
+      if (!membership) return false;
+
+      // In CUSTOM structure mode without a precomputed capabilities array, deny instead of assuming legacy roles
+      if (membership.clubId?.structureMode === 'CUSTOM') {
+        return false;
+      }
+
+      // Strictly legacy Membership fallback when server capabilities are absent in older mocks
       const role = membership.clubRole;
       if (role === 'PRESIDENT') return true;
-      if (role === 'SECRETARY') return capability !== 'club.transfer_ownership';
-      if (role === 'CORE_TEAM') {
-        return !['members.manage', 'club.transfer_ownership', 'club.manage_settings', 'decisions.record'].includes(capability);
+      if (role && LEGACY_ROLE_FALLBACK_PERMISSIONS[role]) {
+        return LEGACY_ROLE_FALLBACK_PERMISSIONS[role].has(capability);
       }
-      return capability.endsWith('.view') || capability === 'club.view_overview';
+      return false;
     },
-    [user, getMembershipForClub]
+    [user, activeClub, getMembershipForClub]
   );
 
   return (

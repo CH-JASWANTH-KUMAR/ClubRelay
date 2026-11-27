@@ -19,7 +19,7 @@ router.get(
 );
 router.post(
   '/clubs/:clubId/knowledge',
-  requireClubPermission(['knowledge.create'], { allowCampusAdmin: true }),
+  requireClubPermission(['knowledge.create'], { allowCampusAdmin: false }),
   createKnowledge
 );
 router.get(
@@ -29,7 +29,7 @@ router.get(
 );
 router.put(
   '/clubs/:clubId/knowledge/:id',
-  requireClubPermission(['knowledge.edit'], { allowCampusAdmin: true }),
+  requireClubPermission(['knowledge.edit'], { allowCampusAdmin: false }),
   updateKnowledge
 );
 

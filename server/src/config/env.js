@@ -15,6 +15,7 @@ const envSchema = z
     CLUBRELAY_USE_MEMORY_DB: z.string().optional().default('false'),
     CLIENT_ORIGIN: z.string().optional(),
     ALLOW_SEED_IN_PROD: z.string().optional().default('false'),
+    TRUST_PROXY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
     GOOGLE_CALLBACK_URL: z.string().optional(),
@@ -123,6 +124,7 @@ const rawEnv = {
     process.env.CLIENT_ORIGIN ||
     (process.env.NODE_ENV === 'production' ? undefined : 'http://localhost:5173'),
   ALLOW_SEED_IN_PROD: process.env.ALLOW_SEED_IN_PROD || 'false',
+  TRUST_PROXY: process.env.TRUST_PROXY,
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
   GOOGLE_CALLBACK_URL: process.env.GOOGLE_CALLBACK_URL,

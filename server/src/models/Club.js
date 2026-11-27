@@ -1,6 +1,17 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 
 import { LEGACY_ROLE_PERMISSIONS } from '../constants/permissions.js';
+
+export function normalizeJoinCode(rawCode) {
+  return String(rawCode || '').trim().toUpperCase();
+}
+
+export function hashJoinCode(rawCode) {
+  const normalized = normalizeJoinCode(rawCode);
+  if (!normalized) return '';
+  return crypto.createHash('sha256').update(normalized).digest('hex');
+}
 
 const clubSchema = new mongoose.Schema(
   {
@@ -88,6 +99,12 @@ const clubSchema = new mongoose.Schema(
       default: '',
       trim: true,
       uppercase: true,
+      select: false,
+    },
+    joinCodeHash: {
+      type: String,
+      default: '',
+      select: false,
     },
     logoUrl: {
       type: String,
@@ -149,11 +166,29 @@ clubSchema.pre('save', function (next) {
       .replace(/^-|-$/g, '');
     this.slug = base;
   }
+  if (this.isModified('joinCode') && this.joinCode) {
+    this.joinCodeHash = hashJoinCode(this.joinCode);
+    this.joinCode = '';
+  }
   next();
 });
+
+clubSchema.methods.verifyJoinCode = function (rawCode) {
+  const candidateHash = hashJoinCode(rawCode);
+  if (!candidateHash) return false;
+  if (this.joinCodeHash) {
+    const a = Buffer.from(this.joinCodeHash, 'utf8');
+    const b = Buffer.from(candidateHash, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  // Legacy plaintext migration compatibility
+  const normalized = normalizeJoinCode(rawCode);
+  return Boolean(this.joinCode && normalizeJoinCode(this.joinCode) === normalized);
+};
 
 clubSchema.index({ campusId: 1, code: 1 }, { unique: true });
 clubSchema.index({ campusId: 1, category: 1 });
 clubSchema.index({ joinCode: 1 }, { sparse: true });
+clubSchema.index({ joinCodeHash: 1 }, { sparse: true });
 
 export const Club = mongoose.model('Club', clubSchema);

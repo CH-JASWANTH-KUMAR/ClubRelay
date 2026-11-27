@@ -1,12 +1,13 @@
-import { Event, Club, Membership, Handover, Contact, KnowledgeItem } from '../models/index.js';
+import { Event, Club, Membership, ClubMembership, Handover, Contact, KnowledgeItem } from '../models/index.js';
+import { resolveClubActiveTerm } from '../services/rbacService.js';
 
 export async function getAnnualReport(req, res, next) {
   try {
-    const clubId = req.params.clubId;
-    const campusId = req.campusId;
+    const clubId = req.club._id;
 
-    const club = await Club.findOne({ _id: clubId, campusId })
-      .populate('facultyCoordinatorId', 'fullName email department');
+    const club = await Club.findById(clubId)
+      .populate('facultyCoordinatorId', 'fullName email department')
+      .populate('activeTermId', 'name');
 
     if (!club) {
       return res.status(404).json({
@@ -15,13 +16,28 @@ export async function getAnnualReport(req, res, next) {
       });
     }
 
-    const [events, members, contacts, knowledgeCount, handovers] = await Promise.all([
-      Event.find({ clubId, campusId }).sort({ startDate: 1 }),
-      Membership.find({ clubId, campusId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
-      Contact.find({ clubId, campusId }),
-      KnowledgeItem.countDocuments({ clubId, campusId, isArchived: false }),
-      Handover.find({ clubId, campusId }).sort({ createdAt: -1 }),
-    ]);
+    const [events, legacyMembers, customMembers, contacts, knowledgeCount, handovers, activeTerm] =
+      await Promise.all([
+        Event.find({ clubId }).sort({ startDate: 1 }),
+        Membership.find({ clubId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
+        ClubMembership.find({ clubId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
+        Contact.find({ clubId }),
+        KnowledgeItem.countDocuments({ clubId, isArchived: false }),
+        Handover.find({ clubId }).sort({ createdAt: -1 }),
+        resolveClubActiveTerm(club),
+      ]);
+
+    // Combine custom and legacy active members deduplicated by userId
+    const memberByUser = new Map();
+    for (const m of customMembers) {
+      if (m.userId?._id) memberByUser.set(m.userId._id.toString(), m);
+    }
+    for (const lm of legacyMembers) {
+      if (lm.userId?._id && !memberByUser.has(lm.userId._id.toString())) {
+        memberByUser.set(lm.userId._id.toString(), lm);
+      }
+    }
+    const members = Array.from(memberByUser.values());
 
     // Compute metrics
     const completedEvents = events.filter((e) => e.status === 'COMPLETED');
@@ -35,7 +51,7 @@ export async function getAnnualReport(req, res, next) {
       success: true,
       data: {
         club,
-        academicYear: '2025-2026',
+        academicYear: activeTerm?.name || club.activeTermId?.name || '2025-2026',
         summary: {
           totalEventsPlanned: events.length,
           eventsCompleted: completedEvents.length,
@@ -61,10 +77,9 @@ export async function getAnnualReport(req, res, next) {
 
 export async function exportCsv(req, res, next) {
   try {
-    const clubId = req.params.clubId;
-    const campusId = req.campusId;
+    const clubId = req.club._id;
 
-    const events = await Event.find({ clubId, campusId }).sort({ startDate: 1 });
+    const events = await Event.find({ clubId }).sort({ startDate: 1 });
 
     const headers = [
       'Event Title',

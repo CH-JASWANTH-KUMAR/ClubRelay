@@ -1,15 +1,16 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import {
+  AcademicTerm,
   Club,
   ClubMembership,
   ClubPosition,
   ClubPositionAssignment,
   ClubInvitation,
   Membership,
+  User,
 } from '../models/index.js';
 import {
-  ALL_PERMISSIONS,
   LEGACY_ROLE_PERMISSIONS,
   normalizePermissions,
 } from '../constants/permissions.js';
@@ -22,7 +23,16 @@ export function generateRawToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-const OWNER_BASE_PERMISSIONS = [
+/**
+ * Explicit Workspace Owner stewardship policy.
+ *
+ * Security invariants:
+ * - Ownership grants ONLY governance & structural stewardship capabilities below,
+ *   completely independent of DRAFT status or number of position assignments.
+ * - Operational module rights (events.create, tasks.manage, decisions.record, etc.)
+ *   still require explicit position assignments (or legacy PRESIDENT membership).
+ */
+export const WORKSPACE_OWNER_POLICY_PERMISSIONS = [
   'club.view_overview',
   'club.manage_settings',
   'club.manage_structure',
@@ -39,7 +49,15 @@ const OWNER_BASE_PERMISSIONS = [
   'handover.approve',
 ];
 
-const CAMPUS_ADMIN_PERMISSIONS = [
+/**
+ * Explicit Campus Administrator governance & oversight policy.
+ *
+ * Security invariants:
+ * - Scoped strictly to clubs matching the admin's own campus (never independent orgs).
+ * - Separated from club-internal operational content creation (events.create/edit,
+ *   tasks.manage, knowledge.create/edit, contacts.create/edit, decisions.record).
+ */
+export const CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS = [
   'club.view_overview',
   'club.manage_settings',
   'club.manage_structure',
@@ -52,28 +70,12 @@ const CAMPUS_ADMIN_PERMISSIONS = [
   'members.manage',
   'members.assign_positions',
   'events.view',
-  'events.create',
-  'events.edit',
-  'events.delete',
-  'events.submit_for_approval',
-  'events.approve_internal',
   'projects.view',
-  'projects.create',
-  'projects.edit',
-  'projects.assign_tasks',
   'tasks.view',
-  'tasks.manage',
   'knowledge.view',
-  'knowledge.create',
-  'knowledge.edit',
-  'knowledge.delete',
   'contacts.view',
-  'contacts.create',
-  'contacts.edit',
   'decisions.view',
-  'decisions.record',
   'announcements.view',
-  'announcements.publish',
   'reports.view',
   'reports.export',
   'handover.view',
@@ -95,15 +97,82 @@ const FACULTY_ADVISORY_PERMISSIONS = [
   'handover.view',
 ];
 
-function deriveLegacyEquivalent(capabilities, isWorkspaceOwner, legacyRole) {
-  if (legacyRole) return legacyRole;
-  if (isWorkspaceOwner || capabilities.has('club.manage_structure')) return 'PRESIDENT';
-  if (capabilities.has('members.manage') || capabilities.has('decisions.record')) return 'SECRETARY';
-  if (capabilities.has('events.create') || capabilities.has('projects.create') || capabilities.has('knowledge.create')) {
-    return 'CORE_TEAM';
+/**
+ * Resolves the authoritative active AcademicTerm for a given verified club.
+ * Never uses a shared `campusId: null, isCurrent: true` lookup across independent orgs.
+ */
+export async function resolveClubActiveTerm(club) {
+  if (!club) return null;
+  const clubCampusId = club.campusId?._id || club.campusId || null;
+
+  if (club.activeTermId) {
+    const scopeOr = [{ clubId: club._id }];
+    if (clubCampusId) {
+      scopeOr.push({ campusId: clubCampusId, clubId: null });
+    }
+    const explicit = await AcademicTerm.findOne({
+      _id: club.activeTermId,
+      $or: scopeOr,
+    });
+    if (explicit) return explicit;
   }
-  if (capabilities.has('club.view_overview')) return 'GENERAL_MEMBER';
+
+  const clubTerm = await AcademicTerm.findOne({
+    clubId: club._id,
+    isCurrent: true,
+  }).sort({ startDate: -1 });
+  if (clubTerm) return clubTerm;
+
+  if (clubCampusId) {
+    return AcademicTerm.findOne({
+      campusId: clubCampusId,
+      clubId: null,
+      isCurrent: true,
+    }).sort({ startDate: -1 });
+  }
+
   return null;
+}
+
+/**
+ * Validates that a candidate facultyCoordinatorId belongs to an active
+ * FACULTY_COORDINATOR user on the target club's campus.
+ */
+export async function validateFacultyCoordinatorForClub(facultyCoordinatorId, campusId) {
+  if (!facultyCoordinatorId) {
+    return { valid: true, coordinatorId: null };
+  }
+  if (!campusId) {
+    return {
+      valid: false,
+      code: 'INDEPENDENT_CLUB_NO_FACULTY_ADVISOR',
+      message: 'Independent organizations cannot assign a campus faculty coordinator.',
+    };
+  }
+  if (!mongoose.Types.ObjectId.isValid(facultyCoordinatorId)) {
+    return {
+      valid: false,
+      code: 'INVALID_FACULTY_COORDINATOR',
+      message: 'Faculty coordinator ID must be a valid identifier.',
+    };
+  }
+
+  const user = await User.findOne({
+    _id: facultyCoordinatorId,
+    campusId,
+    campusRole: 'FACULTY_COORDINATOR',
+    isActive: true,
+  }).select('_id campusId campusRole isActive');
+
+  if (!user) {
+    return {
+      valid: false,
+      code: 'INVALID_FACULTY_COORDINATOR',
+      message: 'Faculty coordinator must be an active FACULTY_COORDINATOR user in the same campus.',
+    };
+  }
+
+  return { valid: true, coordinatorId: user._id };
 }
 
 /**
@@ -273,20 +342,13 @@ export async function resolveClubAccess(user, clubOrId, options = {}) {
   }
 
   if (isWorkspaceOwner) {
-    for (const perm of OWNER_BASE_PERMISSIONS) {
+    for (const perm of WORKSPACE_OWNER_POLICY_PERMISSIONS) {
       capabilities.add(perm);
-    }
-    // Note: if creator created a brand new club and hasn't assigned themselves a specific operational position yet,
-    // allow full creator stewardship when they hold no position or in draft mode
-    if (club.status === 'DRAFT' || activeAssignments.length === 0) {
-      for (const perm of ALL_PERMISSIONS) {
-        capabilities.add(perm);
-      }
     }
   }
 
   if (isCampusAdmin && options.allowCampusAdmin) {
-    for (const perm of CAMPUS_ADMIN_PERMISSIONS) {
+    for (const perm of CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS) {
       capabilities.add(perm);
     }
   }
@@ -316,11 +378,13 @@ export async function resolveClubAccess(user, clubOrId, options = {}) {
     permissions: a.positionId.permissions || [],
   }));
 
-  const legacyRoleEquivalent = deriveLegacyEquivalent(
-    capabilities,
-    isWorkspaceOwner,
-    legacyMembership?.clubRole || null
-  );
+  // Legacy role labels apply ONLY to genuine unmigrated legacy Membership records.
+  // Custom position holders MUST authorize strictly through explicit capabilities.
+  const isGenuineLegacyMember =
+    hasActiveLegacyMembership &&
+    activeAssignments.length === 0 &&
+    club.structureMode !== 'CUSTOM';
+  const legacyRoleEquivalent = isGenuineLegacyMember ? legacyMembership.clubRole : null;
 
   return {
     club,
@@ -444,7 +508,10 @@ export async function buildEnrichedUserMemberships(user) {
     memberships.push({
       _id: entry.clubMembership?._id || entry.legacyMembership?._id,
       clubId: entry.clubDoc,
-      clubRole: entry.legacyMembership?.clubRole || access.legacyRoleEquivalent || 'GENERAL_MEMBER',
+      clubRole:
+        entry.clubDoc.structureMode !== 'CUSTOM' && entry.legacyMembership?.clubRole
+          ? entry.legacyMembership.clubRole
+          : 'CUSTOM_MEMBER',
       status: 'ACTIVE',
       isWorkspaceOwner: access.isWorkspaceOwner,
       capabilities: access.capabilitiesList,

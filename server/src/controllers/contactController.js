@@ -1,24 +1,27 @@
 import { z } from 'zod';
 import { Contact, AuditLog } from '../models/index.js';
 
-const contactSchema = z.object({
-  contactType: z.enum(['SPONSOR', 'VENDOR', 'SPEAKER', 'MENTOR']),
-  organizationName: z.string().min(2),
-  primaryContactName: z.string().optional(),
-  email: z.string().email().optional().or(z.literal('')),
-  phone: z.string().optional(),
-  servicesOffered: z.string().optional(),
-  pricingNotes: z.string().optional(),
-  leadTimeDays: z.number().optional(),
-  rating: z.number().min(1).max(5).optional(),
-  notes: z.string().optional(),
-});
+const contactSchema = z
+  .object({
+    contactType: z.enum(['SPONSOR', 'VENDOR', 'SPEAKER', 'MENTOR']),
+    organizationName: z.string().min(2),
+    primaryContactName: z.string().optional(),
+    email: z.string().email().optional().or(z.literal('')),
+    phone: z.string().optional(),
+    servicesOffered: z.string().optional(),
+    pricingNotes: z.string().optional(),
+    leadTimeDays: z.number().optional(),
+    rating: z.number().min(1).max(5).optional(),
+    notes: z.string().optional(),
+  })
+  .strict();
+
+const updateContactSchema = contactSchema.partial().strict();
 
 export async function listContacts(req, res, next) {
   try {
     const filter = {
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
     };
     if (req.query.type) {
       filter.contactType = req.query.type;
@@ -37,16 +40,17 @@ export async function listContacts(req, res, next) {
 export async function createContact(req, res, next) {
   try {
     const data = contactSchema.parse(req.body);
+    const clubCampusId = req.club.campusId || null;
 
     const contact = await Contact.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: req.club._id,
       ...data,
     });
 
     await AuditLog.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: req.club._id,
       actorId: req.user._id,
       action: 'CONTACT_ADDED',
       targetType: 'Contact',
@@ -65,15 +69,21 @@ export async function createContact(req, res, next) {
 
 export async function updateContact(req, res, next) {
   try {
-    const updates = req.body;
+    const validated = updateContactSchema.parse(req.body);
+    if (Object.keys(validated).length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'EMPTY_UPDATE', message: 'No valid contact fields provided for update.' },
+      });
+    }
+
     const contact = await Contact.findOneAndUpdate(
       {
         _id: req.params.id,
-        clubId: req.params.clubId,
-        campusId: req.campusId,
+        clubId: req.club._id,
       },
-      updates,
-      { new: true }
+      { $set: validated },
+      { new: true, runValidators: true }
     );
 
     if (!contact) {
@@ -82,6 +92,16 @@ export async function updateContact(req, res, next) {
         error: { code: 'NOT_FOUND', message: 'Contact not found.' },
       });
     }
+
+    await AuditLog.create({
+      campusId: req.club.campusId || null,
+      clubId: req.club._id,
+      actorId: req.user._id,
+      action: 'CONTACT_UPDATED',
+      targetType: 'Contact',
+      targetId: contact._id,
+      metadata: { updatedFields: Object.keys(validated) },
+    });
 
     return res.json({
       success: true,

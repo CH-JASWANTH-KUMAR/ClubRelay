@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import {
@@ -12,38 +13,98 @@ import {
   Event,
   Handover,
   AcademicTerm,
+  AuditLog,
 } from '../models/index.js';
-import { resolveClubAccess } from '../services/rbacService.js';
+import { hashJoinCode, normalizeJoinCode } from '../models/Club.js';
+import {
+  resolveClubAccess,
+  resolveClubActiveTerm,
+  validateFacultyCoordinatorForClub,
+} from '../services/rbacService.js';
 
-const createClubSchema = z.object({
-  name: z.string().min(2),
-  code: z.string().min(2).max(10).toUpperCase(),
-  category: z.enum(['TECHNICAL', 'CULTURAL', 'ACADEMIC', 'ENTREPRENEURSHIP', 'SOCIAL', 'SPORTS']),
-  description: z.string().optional(),
-  facultyCoordinatorId: z.string().optional(),
-  logoUrl: z.string().optional(),
-});
+const createClubSchema = z
+  .object({
+    name: z.string().min(2),
+    code: z.string().min(2).max(10).toUpperCase(),
+    category: z.enum(['TECHNICAL', 'CULTURAL', 'ACADEMIC', 'ENTREPRENEURSHIP', 'SOCIAL', 'SPORTS']),
+    description: z.string().optional(),
+    facultyCoordinatorId: z.string().nullable().optional(),
+    logoUrl: z.string().optional(),
+  })
+  .strict();
 
-const addMemberSchema = z.object({
-  email: z.string().email(),
-  clubRole: z.enum(['PRESIDENT', 'SECRETARY', 'CORE_TEAM', 'GENERAL_MEMBER']),
-  title: z.string().optional(),
-  academicTermId: z.string().optional(),
-});
+const addMemberSchema = z
+  .object({
+    email: z.string().email(),
+    clubRole: z.enum(['PRESIDENT', 'SECRETARY', 'CORE_TEAM', 'GENERAL_MEMBER']),
+    title: z.string().optional(),
+    academicTermId: z.string().optional(),
+  })
+  .strict();
+
+const updateMemberRoleSchema = z
+  .object({
+    clubRole: z.enum(['PRESIDENT', 'SECRETARY', 'CORE_TEAM', 'GENERAL_MEMBER']).optional(),
+    title: z.string().trim().max(80).optional(),
+  })
+  .strict();
+
+const rotateJoinCodeSchema = z
+  .object({
+    joinCode: z.string().trim().min(4).max(24).optional(),
+  })
+  .strict()
+  .optional();
+
+const PUBLIC_CLUB_PROJECTION =
+  '_id name shortName code slug category customCategory description mission website logoUrl bannerUrl visibility joinPolicy status campusId activeTermId facultyCoordinatorId establishedDate createdAt updatedAt';
 
 export async function listClubs(req, res, next) {
   try {
-    const filter = {
-      campusId: req.campusId || null,
-      status: { $ne: 'DRAFT' },
-    };
+    const memberClubIds = (req.user.memberships || [])
+      .map((m) => m.clubId?._id || m.clubId)
+      .filter(Boolean);
+
+    let filter;
+    if (req.campusId) {
+      if (req.user.campusRole === 'CAMPUS_ADMIN') {
+        filter = { campusId: req.campusId, status: { $ne: 'DRAFT' } };
+      } else {
+        filter = {
+          campusId: req.campusId,
+          $or: [
+            { status: 'ACTIVE', visibility: 'PUBLIC_CAMPUS' },
+            ...(memberClubIds.length > 0
+              ? [{ _id: { $in: memberClubIds }, status: { $ne: 'DRAFT' } }]
+              : []),
+            ...(req.user.campusRole === 'FACULTY_COORDINATOR'
+              ? [{ facultyCoordinatorId: req.user._id, status: { $ne: 'DRAFT' } }]
+              : []),
+          ],
+        };
+      }
+    } else {
+      // Personal / campusless users can list ONLY organizations they actively belong to or own
+      filter = {
+        $or: [
+          ...(memberClubIds.length > 0 ? [{ _id: { $in: memberClubIds }, status: { $ne: 'DRAFT' } }] : []),
+          { workspaceOwnerId: req.user._id, status: { $ne: 'DRAFT' } },
+        ],
+      };
+      if (filter.$or.length === 0) {
+        return res.json({ success: true, data: { clubs: [] } });
+      }
+    }
+
     if (req.query.category) {
       filter.category = req.query.category;
     }
 
     const clubs = await Club.find(filter)
+      .select(PUBLIC_CLUB_PROJECTION)
       .populate('facultyCoordinatorId', 'fullName department avatarUrl')
-      .sort({ name: 1 });
+      .sort({ name: 1 })
+      .lean();
 
     return res.json({
       success: true,
@@ -58,13 +119,22 @@ export async function createClub(req, res, next) {
   try {
     const data = createClubSchema.parse(req.body);
 
+    const facultyCheck = await validateFacultyCoordinatorForClub(data.facultyCoordinatorId, req.campusId);
+    if (!facultyCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        error: { code: facultyCheck.code, message: facultyCheck.message },
+      });
+    }
+
     const club = await Club.create({
       campusId: req.campusId,
+      workspaceOwnerId: req.user._id,
       name: data.name,
       code: data.code,
       category: data.category,
       description: data.description || '',
-      facultyCoordinatorId: data.facultyCoordinatorId || null,
+      facultyCoordinatorId: facultyCheck.coordinatorId,
       logoUrl: data.logoUrl || '',
     });
 
@@ -79,7 +149,15 @@ export async function createClub(req, res, next) {
 
 export async function getClub(req, res, next) {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.clubId)) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'CLUB_NOT_FOUND', message: 'Organization not found in this workspace.' },
+      });
+    }
+
     const club = await Club.findById(req.params.clubId)
+      .select('+joinCode +joinCodeHash')
       .populate('facultyCoordinatorId', 'fullName department avatarUrl email')
       .populate('workspaceOwnerId', 'fullName avatarUrl department')
       .populate('activeTermId', 'name startDate endDate isCurrent');
@@ -106,14 +184,36 @@ export async function getClub(req, res, next) {
       allowAssignedFaculty: true,
     });
 
-    if (access.tenantMismatch || (!clubCampusStr && !access.allowed)) {
+    if (access.tenantMismatch) {
       return res.status(404).json({
         success: false,
         error: { code: 'CLUB_NOT_FOUND', message: 'Organization not found in this workspace.' },
       });
     }
 
-    const isAuthorized = access.allowed;
+    const isAuthorized = Boolean(access.allowed);
+
+    // Explicit visibility & status access gates:
+    // - DRAFT: only workspace owner, campus admin (same campus), assigned faculty, or authorized draft collaborators
+    // - PRIVATE / INVITE_ONLY / PENDING_REVIEW / INACTIVE: only members, owner, or authorized governance reviewers
+    // - Non-members can only view ACTIVE + PUBLIC_CAMPUS organizations (sanitized public profile)
+    const canViewRestricted =
+      club.status === 'DRAFT'
+        ? Boolean(access.isWorkspaceOwner || access.isCampusAdmin || access.isAssignedFaculty)
+        : isAuthorized;
+
+    const isPublicDirectoryEligible =
+      club.status === 'ACTIVE' &&
+      club.visibility === 'PUBLIC_CAMPUS' &&
+      Boolean(clubCampusStr && reqCampusStr && clubCampusStr === reqCampusStr);
+
+    if (!canViewRestricted && !isPublicDirectoryEligible) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'CLUB_NOT_FOUND', message: 'Organization not found in this workspace.' },
+      });
+    }
+
     const userFields = isAuthorized
       ? 'fullName email avatarUrl department'
       : 'fullName avatarUrl department';
@@ -173,10 +273,47 @@ export async function getClub(req, res, next) {
       leadership = legacyLeadership;
     }
 
-    const sanitizedClub = club.toObject();
-    if (!isAuthorized && sanitizedClub.facultyCoordinatorId) {
-      delete sanitizedClub.facultyCoordinatorId.email;
-      delete sanitizedClub.facultyCoordinatorId.phone;
+    const hasJoinCode = Boolean(club.joinCodeHash || club.joinCode);
+    const rawClubObj = club.toObject();
+    delete rawClubObj.joinCode;
+    delete rawClubObj.joinCodeHash;
+
+    let sanitizedClub;
+    if (isAuthorized) {
+      sanitizedClub = {
+        ...rawClubObj,
+        hasJoinCode,
+      };
+    } else {
+      // Strict public profile projection: omit governance internals, defaults, owner identity, and joinCode
+      sanitizedClub = {
+        _id: rawClubObj._id,
+        campusId: rawClubObj.campusId,
+        name: rawClubObj.name,
+        shortName: rawClubObj.shortName,
+        code: rawClubObj.code,
+        slug: rawClubObj.slug,
+        category: rawClubObj.category,
+        customCategory: rawClubObj.customCategory,
+        description: rawClubObj.description,
+        mission: rawClubObj.mission,
+        website: rawClubObj.website,
+        logoUrl: rawClubObj.logoUrl,
+        bannerUrl: rawClubObj.bannerUrl,
+        visibility: rawClubObj.visibility,
+        joinPolicy: rawClubObj.joinPolicy,
+        status: rawClubObj.status,
+        activeTermId: rawClubObj.activeTermId,
+        establishedDate: rawClubObj.establishedDate,
+        facultyCoordinatorId: rawClubObj.facultyCoordinatorId
+          ? {
+              _id: rawClubObj.facultyCoordinatorId._id,
+              fullName: rawClubObj.facultyCoordinatorId.fullName,
+              department: rawClubObj.facultyCoordinatorId.department,
+              avatarUrl: rawClubObj.facultyCoordinatorId.avatarUrl,
+            }
+          : null,
+      };
     }
 
     const memberCount = Math.max(customCount, legacyCount);
@@ -191,12 +328,22 @@ export async function getClub(req, res, next) {
       latestHandoverStatus: isAuthorized && latestHandover ? latestHandover.status : null,
     };
 
+    // Strip detailed position permission bundles from non-members
+    const safePositions = isAuthorized
+      ? positions
+      : positions.map((p) => ({
+          _id: p._id,
+          name: p.name,
+          isLeadership: p.isLeadership,
+          departmentId: p.departmentId,
+        }));
+
     return res.json({
       success: true,
       data: {
         club: sanitizedClub,
-        departments,
-        positions,
+        departments: isAuthorized ? departments : [],
+        positions: safePositions,
         leadership,
         latestHandover: isAuthorized ? latestHandover : null,
         metrics,
@@ -218,9 +365,7 @@ export async function getClub(req, res, next) {
 export async function getMembers(req, res, next) {
   try {
     const canViewSensitive =
-      req.user.campusRole === 'CAMPUS_ADMIN' ||
-      req.userCapabilities?.has('members.view_sensitive') ||
-      ['PRESIDENT', 'SECRETARY'].includes(req.userClubRole);
+      req.isCampusAdmin || Boolean(req.userCapabilities?.has('members.view_sensitive'));
 
     const selectFields = canViewSensitive
       ? 'fullName email avatarUrl department phone'
@@ -337,10 +482,13 @@ export async function getMembers(req, res, next) {
 export async function addMember(req, res, next) {
   try {
     const data = addMemberSchema.parse(req.body);
+    const club = req.club;
+    const clubCampusId = club.campusId || null;
 
     const targetUser = await User.findOne({
-      campusId: req.campusId,
+      ...(clubCampusId ? { campusId: clubCampusId } : {}),
       email: data.email.toLowerCase(),
+      isActive: true,
     });
 
     if (!targetUser) {
@@ -365,32 +513,30 @@ export async function addMember(req, res, next) {
         });
       }
 
-      targetTerm = await AcademicTerm.findOne({
-        _id: data.academicTermId,
-        campusId: req.campusId,
-      });
+      const termScope = [{ _id: data.academicTermId, clubId: club._id }];
+      if (clubCampusId) {
+        termScope.push({ _id: data.academicTermId, campusId: clubCampusId, clubId: null });
+      }
+      targetTerm = await AcademicTerm.findOne({ $or: termScope });
 
       if (!targetTerm) {
         return res.status(400).json({
           success: false,
           error: {
             code: 'ACADEMIC_TERM_NOT_FOUND',
-            message: 'The selected academic term does not exist on this campus.',
+            message: 'The selected academic term does not exist for this organization.',
           },
         });
       }
     } else {
-      targetTerm = await AcademicTerm.findOne({
-        campusId: req.campusId,
-        isCurrent: true,
-      });
+      targetTerm = await resolveClubActiveTerm(club);
 
       if (!targetTerm) {
         return res.status(400).json({
           success: false,
           error: {
             code: 'NO_CURRENT_TERM',
-            message: 'No active academic term configured for this campus.',
+            message: 'No active academic term configured for this organization.',
           },
         });
       }
@@ -398,8 +544,8 @@ export async function addMember(req, res, next) {
 
     // Check existing membership for this specific term
     const existingMembership = await Membership.findOne({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: club._id,
       userId: targetUser._id,
       academicTermId: targetTerm._id,
     });
@@ -432,8 +578,8 @@ export async function addMember(req, res, next) {
     }
 
     const membership = await Membership.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: club._id,
       userId: targetUser._id,
       academicTermId: targetTerm._id,
       clubRole: data.clubRole,
@@ -456,19 +602,36 @@ export async function addMember(req, res, next) {
 
 export async function updateMemberRole(req, res, next) {
   try {
-    const { clubRole, title } = req.body;
+    const data = updateMemberRoleSchema.parse(req.body);
+
+    if (req.club.structureMode === 'CUSTOM') {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'USE_POSITION_ASSIGNMENTS',
+          message: 'Custom organizations manage member positions through /assignments endpoints.',
+        },
+      });
+    }
+
+    const updateSet = {};
+    if (data.clubRole !== undefined) updateSet.clubRole = data.clubRole;
+    if (data.title !== undefined) updateSet.title = data.title;
+
+    if (Object.keys(updateSet).length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'EMPTY_UPDATE', message: 'Provide clubRole or title to update.' },
+      });
+    }
 
     const membership = await Membership.findOneAndUpdate(
       {
         _id: req.params.memberId,
-        clubId: req.params.clubId,
-        campusId: req.campusId,
+        clubId: req.club._id,
       },
-      {
-        ...(clubRole && { clubRole }),
-        ...(title !== undefined && { title }),
-      },
-      { new: true }
+      { $set: updateSet },
+      { new: true, runValidators: true }
     ).populate('userId', 'fullName email avatarUrl');
 
     if (!membership) {
@@ -477,6 +640,16 @@ export async function updateMemberRole(req, res, next) {
         error: { code: 'MEMBERSHIP_NOT_FOUND', message: 'Membership not found.' },
       });
     }
+
+    await AuditLog.create({
+      campusId: req.club.campusId || null,
+      clubId: req.club._id,
+      actorId: req.user._id,
+      action: 'LEGACY_MEMBER_ROLE_UPDATED',
+      targetType: 'Membership',
+      targetId: membership._id,
+      metadata: { updatedFields: Object.keys(updateSet), clubRole: membership.clubRole },
+    });
 
     return res.json({
       success: true,
@@ -492,8 +665,7 @@ export async function removeMember(req, res, next) {
     const legacy = await Membership.findOneAndUpdate(
       {
         _id: req.params.memberId,
-        clubId: req.params.clubId,
-        campusId: req.campusId || null,
+        clubId: req.club._id,
       },
       { status: 'REVOKED' },
       { new: true }
@@ -502,7 +674,7 @@ export async function removeMember(req, res, next) {
     const custom = await ClubMembership.findOneAndUpdate(
       {
         $or: [{ _id: req.params.memberId }, { userId: req.params.memberId }],
-        clubId: req.params.clubId,
+        clubId: req.club._id,
       },
       { status: 'LEFT', leftAt: new Date() },
       { new: true }
@@ -519,15 +691,15 @@ export async function removeMember(req, res, next) {
     if (targetUserId) {
       await Promise.all([
         ClubMembership.updateMany(
-          { clubId: req.params.clubId, userId: targetUserId, status: 'ACTIVE' },
+          { clubId: req.club._id, userId: targetUserId, status: 'ACTIVE' },
           { $set: { status: 'LEFT', leftAt: new Date() } }
         ),
         Membership.updateMany(
-          { clubId: req.params.clubId, userId: targetUserId, status: 'ACTIVE' },
+          { clubId: req.club._id, userId: targetUserId, status: 'ACTIVE' },
           { $set: { status: 'REVOKED' } }
         ),
         ClubPositionAssignment.updateMany(
-          { clubId: req.params.clubId, userId: targetUserId, status: 'ACTIVE' },
+          { clubId: req.club._id, userId: targetUserId, status: 'ACTIVE' },
           { $set: { status: 'ENDED', effectiveTo: new Date(), endedReason: 'Removed from organization' } }
         ),
       ]);
@@ -536,6 +708,73 @@ export async function removeMember(req, res, next) {
     return res.json({
       success: true,
       message: 'Member removed successfully.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function rotateClubJoinCode(req, res, next) {
+  try {
+    const data = rotateJoinCodeSchema.parse(req.body || {}) || {};
+    const nextCode = data.joinCode
+      ? normalizeJoinCode(data.joinCode)
+      : crypto.randomBytes(4).toString('hex').toUpperCase();
+
+    await Club.findByIdAndUpdate(req.club._id, {
+      $set: {
+        joinCode: '',
+        joinCodeHash: hashJoinCode(nextCode),
+      },
+    });
+
+    // Security invariant: never store or log raw join code in AuditLog
+    await AuditLog.create({
+      campusId: req.club.campusId || null,
+      clubId: req.club._id,
+      actorId: req.user._id,
+      action: 'JOIN_CODE_ROTATED',
+      targetType: 'Club',
+      targetId: req.club._id,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Join code rotated successfully.',
+      data: {
+        joinCode: nextCode,
+        hasJoinCode: true,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function revokeClubJoinCode(req, res, next) {
+  try {
+    await Club.findByIdAndUpdate(req.club._id, {
+      $set: {
+        joinCode: '',
+        joinCodeHash: '',
+      },
+    });
+
+    await AuditLog.create({
+      campusId: req.club.campusId || null,
+      clubId: req.club._id,
+      actorId: req.user._id,
+      action: 'JOIN_CODE_REVOKED',
+      targetType: 'Club',
+      targetId: req.club._id,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Join code revoked.',
+      data: {
+        hasJoinCode: false,
+      },
     });
   } catch (err) {
     next(err);

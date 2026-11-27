@@ -7,6 +7,8 @@ import {
   addMember,
   updateMemberRole,
   removeMember,
+  rotateClubJoinCode,
+  revokeClubJoinCode,
 } from '../controllers/clubController.js';
 import {
   createDraftClub,
@@ -73,6 +75,16 @@ router.put(
   '/:clubId/settings',
   requireClubPermission(['club.manage_settings'], { allowCampusAdmin: true }),
   updateClubSettings
+);
+router.post(
+  '/:clubId/join-code/rotate',
+  requireClubPermission(['club.manage_settings'], { allowCampusAdmin: true }),
+  rotateClubJoinCode
+);
+router.delete(
+  '/:clubId/join-code',
+  requireClubPermission(['club.manage_settings'], { allowCampusAdmin: true }),
+  revokeClubJoinCode
 );
 router.post(
   '/:clubId/terms',

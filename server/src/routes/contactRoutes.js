@@ -14,12 +14,12 @@ router.get(
 );
 router.post(
   '/clubs/:clubId/contacts',
-  requireClubPermission(['contacts.create'], { allowCampusAdmin: true }),
+  requireClubPermission(['contacts.create'], { allowCampusAdmin: false }),
   createContact
 );
 router.put(
   '/clubs/:clubId/contacts/:id',
-  requireClubPermission(['contacts.edit'], { allowCampusAdmin: true }),
+  requireClubPermission(['contacts.edit'], { allowCampusAdmin: false }),
   updateContact
 );
 

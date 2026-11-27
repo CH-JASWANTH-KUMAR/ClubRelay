@@ -14,7 +14,7 @@ router.get(
 );
 router.post(
   '/clubs/:clubId/decisions',
-  requireClubPermission(['decisions.record'], { allowCampusAdmin: true, errorCode: 'INSUFFICIENT_CLUB_ROLE' }),
+  requireClubPermission(['decisions.record'], { allowCampusAdmin: false, errorCode: 'INSUFFICIENT_CLUB_ROLE' }),
   recordDecision
 );
 
