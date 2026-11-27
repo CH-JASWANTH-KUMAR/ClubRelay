@@ -47,6 +47,12 @@ const userSchema = new mongoose.Schema(
       default: 'STUDENT',
       required: true,
     },
+    platformRole: {
+      type: String,
+      enum: ['NONE', 'PLATFORM_ADMIN'],
+      default: 'NONE',
+      index: true,
+    },
     avatarUrl: {
       type: String,
       default: '',

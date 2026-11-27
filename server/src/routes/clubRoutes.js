@@ -7,6 +7,7 @@ import {
   addMember,
   updateMemberRole,
   removeMember,
+  leaveClub,
   rotateClubJoinCode,
   revokeClubJoinCode,
 } from '../controllers/clubController.js';
@@ -173,6 +174,11 @@ router.post(
   '/:clubId/members/:userId/reinstate',
   requireClubPermission(['members.manage'], { allowCampusAdmin: true }),
   reinstateMember
+);
+router.post(
+  '/:clubId/leave',
+  requireClubPermission(['club.view_overview'], { allowCampusAdmin: false, allowAssignedFaculty: false }),
+  leaveClub
 );
 
 router.post(

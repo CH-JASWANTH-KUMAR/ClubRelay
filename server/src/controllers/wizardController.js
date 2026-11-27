@@ -20,6 +20,10 @@ import {
   hashInvitationToken,
   validateFacultyCoordinatorForClub,
 } from '../services/rbacService.js';
+import {
+  assignPositionAtomically,
+  withSerializableTransaction,
+} from '../services/membershipService.js';
 
 const governanceSchema = z
   .object({
@@ -562,121 +566,146 @@ export async function activateDraftClub(req, res, next) {
       });
     }
 
-    club.activeTermId = activeTerm._id;
-
-    // Respect campus approval requirement for student-created organizations
-    const requiresPendingReview =
+    const targetStatus =
       Boolean(campus?.settings?.requireFacultyApprovalForNewClubs) &&
-      req.user.campusRole === 'STUDENT';
+      req.user.campusRole === 'STUDENT'
+        ? 'PENDING_REVIEW'
+        : 'ACTIVE';
+    const createdInvitations = [];
 
-    club.status = requiresPendingReview ? 'PENDING_REVIEW' : 'ACTIVE';
-    club.setupStep = 8;
-    club.structureMode = 'CUSTOM';
-    await club.save();
+    await withSerializableTransaction(async (session) => {
+      createdInvitations.length = 0;
 
-    let ownerMembership = await ClubMembership.findOne({
-      clubId: club._id,
-      userId: req.user._id,
-    });
-    if (!ownerMembership) {
-      ownerMembership = await ClubMembership.create({
-        campusId: club.campusId || null,
+      await Club.findByIdAndUpdate(
+        club._id,
+        {
+          $set: {
+            activeTermId: activeTerm._id,
+            status: targetStatus,
+            setupStep: 8,
+            structureMode: 'CUSTOM',
+          },
+        },
+        { session }
+      );
+      club.activeTermId = activeTerm._id;
+      club.status = targetStatus;
+      club.setupStep = 8;
+      club.structureMode = 'CUSTOM';
+
+      let ownerMembership = await ClubMembership.findOne({
         clubId: club._id,
         userId: req.user._id,
-        status: 'ACTIVE',
-        joinedAt: new Date(),
-      });
-    }
+      }).session(session);
+      if (!ownerMembership) {
+        const [createdMem] = await ClubMembership.create(
+          [
+            {
+              campusId: club.campusId || null,
+              clubId: club._id,
+              userId: req.user._id,
+              status: 'ACTIVE',
+              joinedAt: new Date(),
+            },
+          ],
+          { session }
+        );
+        ownerMembership = createdMem;
+      }
 
-    // Assign founder's chosen initial positions if provided
-    if (Array.isArray(data.creatorPositionIds)) {
-      for (const posId of data.creatorPositionIds) {
-        const pos = await ClubPosition.findOne({ _id: posId, clubId: club._id, isActive: true });
-        if (!pos) continue;
-        const exists = await ClubPositionAssignment.findOne({
-          clubId: club._id,
-          userId: req.user._id,
-          positionId: pos._id,
-          status: 'ACTIVE',
-        });
-        if (!exists) {
-          await ClubPositionAssignment.create({
-            campusId: club.campusId || null,
-            clubId: club._id,
+      if (Array.isArray(data.creatorPositionIds)) {
+        const seenPosIds = new Set();
+        for (const posId of data.creatorPositionIds) {
+          const key = String(posId);
+          if (seenPosIds.has(key)) continue;
+          seenPosIds.add(key);
+          await assignPositionAtomically({
+            club,
             membershipId: ownerMembership._id,
             userId: req.user._id,
-            positionId: pos._id,
+            positionId: posId,
             academicTermId: activeTerm._id,
             termLabel: activeTerm.name,
-            effectiveFrom: new Date(),
-            status: 'ACTIVE',
             assignedById: req.user._id,
+            conflictOnCapacity: true,
+            session,
           });
         }
       }
-    }
 
-    // Sync legacy membership row if on campus so legacy queries keep working
-    if (club.campusId && activeTerm) {
-      await Membership.findOneAndUpdate(
-        {
-          campusId: club.campusId,
-          clubId: club._id,
-          userId: req.user._id,
-          academicTermId: activeTerm._id,
-        },
-        {
-          $setOnInsert: {
+      if (club.campusId && activeTerm) {
+        await Membership.findOneAndUpdate(
+          {
             campusId: club.campusId,
             clubId: club._id,
             userId: req.user._id,
             academicTermId: activeTerm._id,
-            clubRole: 'PRESIDENT',
-            title: 'Workspace Owner',
           },
-          $set: { status: 'ACTIVE' },
-        },
-        { upsert: true }
-      );
-    }
-
-    // Create optional launch invitations
-    const createdInvitations = [];
-    if (Array.isArray(data.invitations)) {
-      for (const invItem of data.invitations) {
-        const rawToken = generateRawToken();
-        const expiresAt = new Date(Date.now() + (invItem.expiresInDays || 7) * 24 * 60 * 60 * 1000);
-        const invDoc = await ClubInvitation.create({
-          campusId: club.campusId || null,
-          clubId: club._id,
-          invitedById: req.user._id,
-          email: invItem.email.toLowerCase(),
-          tokenHash: hashInvitationToken(rawToken),
-          intendedPositionIds: invItem.intendedPositionIds || [],
-          academicTermId: activeTerm._id,
-          message: invItem.message || '',
-          status: 'PENDING',
-          expiresAt,
-        });
-        createdInvitations.push({
-          _id: invDoc._id,
-          email: invDoc.email,
-          expiresAt: invDoc.expiresAt,
-          inviteUrl: `/invitations/accept?token=${rawToken}`,
-        });
+          {
+            $setOnInsert: {
+              campusId: club.campusId,
+              clubId: club._id,
+              userId: req.user._id,
+              academicTermId: activeTerm._id,
+              clubRole: 'PRESIDENT',
+              title: 'Workspace Owner',
+            },
+            $set: { status: 'ACTIVE' },
+          },
+          { upsert: true, session }
+        );
       }
-    }
 
-    await User.findByIdAndUpdate(req.user._id, { lastActiveClubId: club._id });
+      if (Array.isArray(data.invitations)) {
+        const seenEmails = new Set();
+        for (const invItem of data.invitations) {
+          const emailLower = invItem.email.toLowerCase().trim();
+          if (seenEmails.has(emailLower)) continue;
+          seenEmails.add(emailLower);
+          const rawToken = generateRawToken();
+          const expiresAt = new Date(Date.now() + (invItem.expiresInDays || 7) * 24 * 60 * 60 * 1000);
+          const [invDoc] = await ClubInvitation.create(
+            [
+              {
+                campusId: club.campusId || null,
+                clubId: club._id,
+                invitedById: req.user._id,
+                email: emailLower,
+                tokenHash: hashInvitationToken(rawToken),
+                intendedPositionIds: invItem.intendedPositionIds || [],
+                academicTermId: activeTerm._id,
+                message: invItem.message || '',
+                status: 'PENDING',
+                expiresAt,
+              },
+            ],
+            { session }
+          );
+          createdInvitations.push({
+            _id: invDoc._id,
+            email: invDoc.email,
+            expiresAt: invDoc.expiresAt,
+            inviteUrl: `/invitations/accept?token=${rawToken}`,
+          });
+        }
+      }
 
-    await AuditLog.create({
-      campusId: club.campusId || null,
-      clubId: club._id,
-      actorId: req.user._id,
-      action: 'ORGANIZATION_ACTIVATED',
-      targetType: 'Club',
-      targetId: club._id,
-      metadata: { status: club.status, invitationCount: createdInvitations.length },
+      await User.findByIdAndUpdate(req.user._id, { lastActiveClubId: club._id }, { session });
+
+      await AuditLog.create(
+        [
+          {
+            campusId: club.campusId || null,
+            clubId: club._id,
+            actorId: req.user._id,
+            action: 'ORGANIZATION_ACTIVATED',
+            targetType: 'Club',
+            targetId: club._id,
+            metadata: { status: club.status, invitationCount: createdInvitations.length },
+          },
+        ],
+        { session }
+      );
     });
 
     return res.json({

@@ -409,13 +409,15 @@ export async function resolveClubAccess(user, clubOrId, options = {}) {
 /**
  * Prevents cycles when setting parentPositionId on a position inside a club.
  */
-export async function wouldCreatePositionCycle(clubId, positionId, candidateParentId) {
+export async function wouldCreatePositionCycle(clubId, positionId, candidateParentId, options = {}) {
   if (!candidateParentId) return false;
   if (positionId && positionId.toString() === candidateParentId.toString()) {
     return true;
   }
 
-  const allPositions = await ClubPosition.find({ clubId }).select('_id parentPositionId').lean();
+  const query = ClubPosition.find({ clubId }).select('_id parentPositionId').lean();
+  if (options.session) query.session(options.session);
+  const allPositions = await query;
   const parentMap = new Map(
     allPositions.map((p) => [p._id.toString(), p.parentPositionId ? p.parentPositionId.toString() : null])
   );
@@ -496,7 +498,11 @@ export async function buildEnrichedUserMemberships(user) {
 
   const memberships = [];
   for (const entry of byClubId.values()) {
-    if (entry.clubDoc.status === 'DRAFT' || entry.clubDoc.status === 'INACTIVE') {
+    if (
+      entry.clubDoc.status === 'DRAFT' ||
+      entry.clubDoc.status === 'INACTIVE' ||
+      entry.clubDoc.status === 'ARCHIVED'
+    ) {
       continue;
     }
     const access = await resolveClubAccess(user, entry.clubDoc, {

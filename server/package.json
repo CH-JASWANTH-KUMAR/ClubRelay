@@ -12,7 +12,7 @@
     "db:indexes": "node scripts/sync-indexes.js",
     "db:check": "node scripts/db-check.js",
     "clean-demo": "node src/scripts/cleanDemoData.js",
-    "test": "vitest run",
+    "test": "vitest run --maxWorkers=3",
     "lint": "eslint src"
   },
   "dependencies": {

@@ -1,5 +1,6 @@
-import { Event, Club, Membership, ClubMembership, Handover, Contact, KnowledgeItem } from '../models/index.js';
+import { Event, Club, Handover, Contact, KnowledgeItem } from '../models/index.js';
 import { resolveClubActiveTerm } from '../services/rbacService.js';
+import { listClubMembersNormalized } from '../services/membershipService.js';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 export async function getAnnualReport(req, res, next) {
@@ -18,28 +19,24 @@ export async function getAnnualReport(req, res, next) {
       });
     }
 
-    const [allEvents, legacyMembers, customMembers, contacts, knowledgeCount, handovers, activeTerm] =
+    const activeTerm = await resolveClubActiveTerm(club);
+    const requestedTermId = req.query.academicTermId || null;
+
+    const eventFilter = { clubId };
+    if (requestedTermId) {
+      eventFilter.academicTermId = requestedTermId;
+    }
+
+    const [allEvents, memberResult, contacts, knowledgeCount, handovers] =
       await Promise.all([
-        Event.find({ clubId }).sort({ startDate: 1, _id: 1 }),
-        Membership.find({ clubId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
-        ClubMembership.find({ clubId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
+        Event.find(eventFilter).sort({ startDate: 1, _id: 1 }),
+        listClubMembersNormalized(club, { includeAllStatus: false }),
         Contact.find({ clubId }),
         KnowledgeItem.countDocuments({ clubId, isArchived: false }),
         Handover.find({ clubId }).sort({ createdAt: -1, _id: -1 }),
-        resolveClubActiveTerm(club),
       ]);
 
-    // Combine custom and legacy active members deduplicated by userId
-    const memberByUser = new Map();
-    for (const m of customMembers) {
-      if (m.userId?._id) memberByUser.set(m.userId._id.toString(), m);
-    }
-    for (const lm of legacyMembers) {
-      if (lm.userId?._id && !memberByUser.has(lm.userId._id.toString())) {
-        memberByUser.set(lm.userId._id.toString(), lm);
-      }
-    }
-    const members = Array.from(memberByUser.values());
+    const members = memberResult.members;
 
     // Compute metrics over the full club dataset, then paginate the events register slice
     const completedEvents = allEvents.filter((e) => e.status === 'COMPLETED');

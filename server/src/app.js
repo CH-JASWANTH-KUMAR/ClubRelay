@@ -18,6 +18,7 @@ import handoverRoutes from './routes/handoverRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import onboardingRoutes from './routes/onboardingRoutes.js';
+import governanceRoutes from './routes/governanceRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -149,6 +150,7 @@ app.use('/api/v1/campuses/resolve', resolveLimiter);
 // Mount API v1 Endpoints
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/campuses', campusRoutes);
+app.use('/api/v1/governance', governanceRoutes);
 app.use('/api/v1/clubs', clubRoutes);
 app.use('/api/v1', onboardingRoutes);
 app.use('/api/v1', eventRoutes);

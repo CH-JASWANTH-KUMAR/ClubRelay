@@ -3,9 +3,10 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { User, Membership, FederatedIdentity, AuditLog } from '../models/index.js';
+import { User, FederatedIdentity, AuditLog } from '../models/index.js';
 import { generateToken } from '../middleware/auth.js';
 import { buildEnrichedUserMemberships } from '../services/rbacService.js';
+import { getUserActiveMemberships } from '../services/membershipService.js';
 import { findCampusesByDomain } from '../utils/campusDomain.js';
 
 // Pre-computed bcrypt hash for constant-time comparison on failed lookups (mitigates timing attacks)
@@ -655,6 +656,30 @@ export async function githubCallback(req, res, next) {
   }
 }
 
+async function resolveOAuthPostLoginDestination(user) {
+  if (user.campusRole === 'CAMPUS_ADMIN') {
+    return '/campus';
+  }
+  if (user.campusRole === 'FACULTY_COORDINATOR') {
+    return '/faculty/approvals';
+  }
+
+  const activeMemberships = await getUserActiveMemberships(user._id);
+  if (activeMemberships.length === 0) {
+    return '/my-work';
+  }
+
+  if (user.lastActiveClubId) {
+    const preferredId = user.lastActiveClubId.toString();
+    const matched = activeMemberships.find((m) => m.clubId === preferredId);
+    if (matched) {
+      return `/clubs/${matched.clubId}`;
+    }
+  }
+
+  return `/clubs/${activeMemberships[0].clubId}`;
+}
+
 export async function handleFederatedLogin(req, res, { provider, providerUserId, email, fullName, avatarUrl }) {
   const normalizedEmail = email.toLowerCase().trim();
   const stringId = String(providerUserId);
@@ -679,17 +704,7 @@ export async function handleFederatedLogin(req, res, { provider, providerUserId,
     const token = generateToken(user);
     res.cookie('cr_auth_token', token, COOKIE_OPTIONS);
 
-    let destination = '/my-work';
-    if (user.campusRole === 'CAMPUS_ADMIN') {
-      destination = '/campus';
-    } else if (user.campusRole === 'FACULTY_COORDINATOR') {
-      destination = '/faculty/approvals';
-    } else {
-      const memberships = await Membership.find({ userId: user._id, status: 'ACTIVE' });
-      if (memberships.length > 0 && memberships[0].clubId) {
-        destination = `/clubs/${memberships[0].clubId}`;
-      }
-    }
+    const destination = await resolveOAuthPostLoginDestination(user);
     return res.redirect(getClientRedirectUrl(destination));
   }
 
@@ -772,17 +787,7 @@ export async function handleFederatedLogin(req, res, { provider, providerUserId,
     const token = generateToken(user);
     res.cookie('cr_auth_token', token, COOKIE_OPTIONS);
 
-    let destination = '/my-work';
-    if (user.campusRole === 'CAMPUS_ADMIN') {
-      destination = '/campus';
-    } else if (user.campusRole === 'FACULTY_COORDINATOR') {
-      destination = '/faculty/approvals';
-    } else {
-      const memberships = await Membership.find({ userId: user._id, status: 'ACTIVE' });
-      if (memberships.length > 0 && memberships[0].clubId) {
-        destination = `/clubs/${memberships[0].clubId}`;
-      }
-    }
+    const destination = await resolveOAuthPostLoginDestination(user);
     return res.redirect(getClientRedirectUrl(destination));
   }
 

@@ -3,8 +3,6 @@ import { z } from 'zod';
 import {
   Club,
   ClubMembership,
-  ClubPosition,
-  ClubPositionAssignment,
   ClubInvitation,
   ClubJoinRequest,
   CampusRequest,
@@ -17,6 +15,10 @@ import { hashJoinCode, normalizeJoinCode } from '../models/Club.js';
 import { PERMISSION_MODULES } from '../constants/permissions.js';
 import { ORGANIZATION_TEMPLATES } from '../constants/templates.js';
 import { hashInvitationToken } from '../services/rbacService.js';
+import {
+  assignPositionAtomically,
+  withSerializableTransaction,
+} from '../services/membershipService.js';
 
 const campusRequestSchema = z
   .object({
@@ -366,152 +368,120 @@ export async function acceptInvitation(req, res, next) {
     }
 
     // Atomic single-use claim, membership hydration, and maxHolders-safe position assignment inside transaction
-    const session = await mongoose.startSession();
-    let clubMembership = null;
-    const assignedPositions = [];
     const termId = invitation.academicTermId || club.activeTermId || null;
-    let claimed = null;
+    const assignedPositions = [];
 
-    try {
-      await session.withTransaction(async () => {
-        claimed = await ClubInvitation.findOneAndUpdate(
-          {
-            _id: invitation._id,
-            status: 'PENDING',
-            expiresAt: { $gt: now },
+    const { claimed, clubMembership } = await withSerializableTransaction(async (session) => {
+      const claimedInv = await ClubInvitation.findOneAndUpdate(
+        {
+          _id: invitation._id,
+          status: 'PENDING',
+          expiresAt: { $gt: now },
+        },
+        {
+          $set: {
+            status: 'ACCEPTED',
+            acceptedAt: now,
+            acceptedByUserId: req.user._id,
           },
-          {
-            $set: {
-              status: 'ACCEPTED',
-              acceptedAt: now,
-              acceptedByUserId: req.user._id,
-            },
-          },
-          { new: true, session }
-        );
+        },
+        { new: true, session }
+      );
 
-        if (!claimed) {
-          const err = new Error('Invitation is no longer available.');
-          err.statusCode = 409;
-          err.code = 'INVITATION_ALREADY_USED';
-          throw err;
-        }
+      if (!claimedInv) {
+        const err = new Error('Invitation is no longer available.');
+        err.statusCode = 409;
+        err.code = 'INVITATION_ALREADY_USED';
+        throw err;
+      }
 
-        clubMembership = await ClubMembership.findOne({
-          clubId: club._id,
-          userId: req.user._id,
-        }).session(session);
+      let cm = await ClubMembership.findOne({
+        clubId: club._id,
+        userId: req.user._id,
+      }).session(session);
 
-        if (clubMembership) {
-          clubMembership.status = 'ACTIVE';
-          clubMembership.suspendedAt = null;
-          clubMembership.leftAt = null;
-          await clubMembership.save({ session });
-        } else {
-          const [createdMem] = await ClubMembership.create(
-            [
-              {
-                campusId: club.campusId || null,
-                clubId: club._id,
-                userId: req.user._id,
-                status: 'ACTIVE',
-                joinedAt: now,
-                invitedById: claimed.invitedById,
-              },
-            ],
-            { session }
-          );
-          clubMembership = createdMem;
-        }
-
-        if (club.campusId && termId) {
-          await Membership.findOneAndUpdate(
+      if (cm) {
+        cm.status = 'ACTIVE';
+        cm.suspendedAt = null;
+        cm.leftAt = null;
+        cm.leftReason = '';
+        await cm.save({ session });
+      } else {
+        const [createdMem] = await ClubMembership.create(
+          [
             {
+              campusId: club.campusId || null,
+              clubId: club._id,
+              userId: req.user._id,
+              status: 'ACTIVE',
+              joinedAt: now,
+              invitedById: claimedInv.invitedById,
+            },
+          ],
+          { session }
+        );
+        cm = createdMem;
+      }
+
+      if (club.campusId && termId) {
+        await Membership.findOneAndUpdate(
+          {
+            campusId: club.campusId,
+            clubId: club._id,
+            userId: req.user._id,
+            academicTermId: termId,
+          },
+          {
+            $setOnInsert: {
               campusId: club.campusId,
               clubId: club._id,
               userId: req.user._id,
               academicTermId: termId,
+              clubRole: 'GENERAL_MEMBER',
             },
-            {
-              $setOnInsert: {
-                campusId: club.campusId,
-                clubId: club._id,
-                userId: req.user._id,
-                academicTermId: termId,
-                clubRole: 'GENERAL_MEMBER',
-              },
-              $set: { status: 'ACTIVE' },
-            },
-            { upsert: true, session }
-          );
-        }
+            $set: { status: 'ACTIVE' },
+          },
+          { upsert: true, session }
+        );
+      }
 
-        for (const posId of claimed.intendedPositionIds || []) {
-          const pos = await ClubPosition.findOne({ _id: posId, clubId: club._id, isActive: true }).session(session);
-          if (!pos) continue;
+      assignedPositions.length = 0;
+      for (const posId of claimedInv.intendedPositionIds || []) {
+        const { position } = await assignPositionAtomically({
+          club,
+          membershipId: cm._id,
+          userId: req.user._id,
+          positionId: posId,
+          academicTermId: termId,
+          assignedById: claimedInv.invitedById,
+          conflictOnCapacity: true,
+          session,
+        });
+        assignedPositions.push({ _id: position._id, name: position.name });
+      }
 
-          if (pos.maxHolders) {
-            await ClubPosition.findOneAndUpdate(
-              { _id: pos._id, clubId: club._id },
-              { $inc: { __v: 1 } },
-              { session }
-            );
-            const currentHolders = await ClubPositionAssignment.countDocuments({
-              clubId: club._id,
-              positionId: pos._id,
-              status: 'ACTIVE',
-            }).session(session);
-            if (currentHolders >= pos.maxHolders) {
-              continue;
-            }
-          }
-
-          const existingActive = await ClubPositionAssignment.findOne({
+      await AuditLog.create(
+        [
+          {
+            campusId: club.campusId || null,
             clubId: club._id,
-            userId: req.user._id,
-            positionId: pos._id,
-            status: 'ACTIVE',
-          }).session(session);
+            actorId: req.user._id,
+            action: 'INVITATION_ACCEPTED',
+            targetType: 'ClubInvitation',
+            targetId: claimedInv._id,
+            metadata: {
+              assignedPositionCount: assignedPositions.length,
+            },
+          },
+        ],
+        { session }
+      );
 
-          if (!existingActive) {
-            await ClubPositionAssignment.create(
-              [
-                {
-                  campusId: club.campusId || null,
-                  clubId: club._id,
-                  membershipId: clubMembership._id,
-                  userId: req.user._id,
-                  positionId: pos._id,
-                  academicTermId: termId,
-                  effectiveFrom: now,
-                  status: 'ACTIVE',
-                  assignedById: claimed.invitedById,
-                },
-              ],
-              { session }
-            );
-          }
-          assignedPositions.push({ _id: pos._id, name: pos.name });
-        }
-      });
-    } finally {
-      await session.endSession();
-    }
+      return { claimed: claimedInv, clubMembership: cm };
+    });
 
     req.user.lastActiveClubId = club._id;
     await req.user.save();
-
-    await AuditLog.create({
-      campusId: club.campusId || null,
-      clubId: club._id,
-      actorId: req.user._id,
-      action: 'INVITATION_ACCEPTED',
-      targetType: 'ClubInvitation',
-      targetId: claimed._id,
-      metadata: {
-        assignedPositionCount: assignedPositions.length,
-      },
-    });
 
     await Notification.create({
       campusId: club.campusId || null,
@@ -532,6 +502,12 @@ export async function acceptInvitation(req, res, next) {
       },
     });
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'CONFLICT', message: 'Conflicting active membership or position assignment.' },
+      });
+    }
     if (err.statusCode) {
       return res.status(err.statusCode).json({
         success: false,

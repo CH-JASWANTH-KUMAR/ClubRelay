@@ -10,7 +10,6 @@ import {
   ClubJoinRequest,
   AcademicTerm,
   Membership,
-  User,
   AuditLog,
   Notification,
 } from '../models/index.js';
@@ -20,6 +19,11 @@ import {
   hashInvitationToken,
   wouldCreatePositionCycle,
 } from '../services/rbacService.js';
+import {
+  assignPositionAtomically,
+  withSerializableTransaction,
+} from '../services/membershipService.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const departmentSchema = z
   .object({
@@ -326,100 +330,115 @@ export async function createPosition(req, res, next) {
 export async function updatePosition(req, res, next) {
   try {
     const data = positionSchema.partial().parse(req.body);
-    const position = await ClubPosition.findOne({
-      _id: req.params.positionId,
-      clubId: req.club._id,
-    });
-
-    if (!position) {
-      return res.status(404).json({
-        success: false,
-        error: { code: 'POSITION_NOT_FOUND', message: 'Position not found.' },
-      });
-    }
-
-    if (data.parentPositionId !== undefined && data.parentPositionId !== null) {
-      const parent = await ClubPosition.findOne({
-        _id: data.parentPositionId,
-        clubId: req.club._id,
-      });
-      if (!parent) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'INVALID_PARENT_POSITION', message: 'Parent position must belong to this organization.' },
-        });
+    const position = await withSerializableTransaction(async (session) => {
+      if (data.parentPositionId !== undefined) {
+        // Serialize org-chart parent updates on this club so concurrent updates cannot form cycles
+        await Club.findByIdAndUpdate(
+          req.club._id,
+          { $inc: { __v: 1 } },
+          { session }
+        );
       }
 
-      const hasCycle = await wouldCreatePositionCycle(
-        req.club._id,
-        position._id,
-        data.parentPositionId
+      const pos = await ClubPosition.findOneAndUpdate(
+        { _id: req.params.positionId, clubId: req.club._id },
+        { $inc: { __v: 1 } },
+        { new: true, session }
       );
-      if (hasCycle) {
-        return res.status(400).json({
-          success: false,
-          error: {
-            code: 'CIRCULAR_POSITION_HIERARCHY',
-            message: 'Parent assignment would create a circular reporting hierarchy.',
-          },
-        });
+
+      if (!pos) {
+        const err = new Error('Position not found.');
+        err.statusCode = 404;
+        err.code = 'POSITION_NOT_FOUND';
+        throw err;
       }
-    }
 
-    if (data.maxHolders !== undefined && data.maxHolders !== null) {
-      const activeCount = await ClubPositionAssignment.countDocuments({
-        clubId: req.club._id,
-        positionId: position._id,
-        status: 'ACTIVE',
-      });
-      if (activeCount > data.maxHolders) {
-        return res.status(409).json({
-          success: false,
-          error: {
-            code: 'HOLDER_LIMIT_EXCEEDED',
-            message: `Cannot set max holders to ${data.maxHolders}; ${activeCount} active holder(s) currently occupy this position.`,
-          },
-        });
+      if (data.parentPositionId !== undefined && data.parentPositionId !== null) {
+        const parent = await ClubPosition.findOne({
+          _id: data.parentPositionId,
+          clubId: req.club._id,
+        }).session(session);
+        if (!parent) {
+          const err = new Error('Parent position must belong to this organization.');
+          err.statusCode = 400;
+          err.code = 'INVALID_PARENT_POSITION';
+          throw err;
+        }
+
+        const hasCycle = await wouldCreatePositionCycle(
+          req.club._id,
+          pos._id,
+          data.parentPositionId,
+          { session }
+        );
+        if (hasCycle) {
+          const err = new Error('Parent assignment would create a circular reporting hierarchy.');
+          err.statusCode = 400;
+          err.code = 'CIRCULAR_POSITION_HIERARCHY';
+          throw err;
+        }
       }
-    }
 
-    if (data.name !== undefined) position.name = data.name;
-    if (data.description !== undefined) position.description = data.description;
-    if (data.departmentId !== undefined) position.departmentId = data.departmentId;
-    if (data.parentPositionId !== undefined) position.parentPositionId = data.parentPositionId;
-    if (data.isLeadership !== undefined) position.isLeadership = data.isLeadership;
-    if (data.maxHolders !== undefined) position.maxHolders = data.maxHolders;
-    if (data.permissions !== undefined) {
-      const normalizedPerms = normalizePermissions(data.permissions);
-      if (
-        normalizedPerms.includes('club.transfer_ownership') &&
-        !position.permissions?.includes('club.transfer_ownership') &&
-        !req.isWorkspaceOwner &&
-        !(req.isCampusAdmin && req.club.campusId)
-      ) {
-        return res.status(403).json({
-          success: false,
-          error: {
-            code: 'FORBIDDEN_PERMISSION_GRANT',
-            message: 'Only the workspace owner or campus admin can grant ownership transfer permission.',
-          },
-        });
+      if (data.maxHolders !== undefined && data.maxHolders !== null) {
+        const activeCount = await ClubPositionAssignment.countDocuments({
+          clubId: req.club._id,
+          positionId: pos._id,
+          status: 'ACTIVE',
+        }).session(session);
+        if (activeCount > data.maxHolders) {
+          const err = new Error(
+            `Cannot set max holders to ${data.maxHolders}; ${activeCount} active holder(s) currently occupy this position.`
+          );
+          err.statusCode = 409;
+          err.code = 'HOLDER_LIMIT_EXCEEDED';
+          throw err;
+        }
       }
-      position.permissions = normalizedPerms;
-    }
-    if (data.sortOrder !== undefined) position.sortOrder = data.sortOrder;
-    if (data.isActive !== undefined) position.isActive = data.isActive;
 
-    await position.save();
+      if (data.name !== undefined) pos.name = data.name;
+      if (data.description !== undefined) pos.description = data.description;
+      if (data.departmentId !== undefined) pos.departmentId = data.departmentId;
+      if (data.parentPositionId !== undefined) pos.parentPositionId = data.parentPositionId;
+      if (data.isLeadership !== undefined) pos.isLeadership = data.isLeadership;
+      if (data.maxHolders !== undefined) pos.maxHolders = data.maxHolders;
+      if (data.permissions !== undefined) {
+        const normalizedPerms = normalizePermissions(data.permissions);
+        if (
+          normalizedPerms.includes('club.transfer_ownership') &&
+          !pos.permissions?.includes('club.transfer_ownership') &&
+          !req.isWorkspaceOwner &&
+          !(req.isCampusAdmin && req.club.campusId)
+        ) {
+          const err = new Error(
+            'Only the workspace owner or campus admin can grant ownership transfer permission.'
+          );
+          err.statusCode = 403;
+          err.code = 'FORBIDDEN_PERMISSION_GRANT';
+          throw err;
+        }
+        pos.permissions = normalizedPerms;
+      }
+      if (data.sortOrder !== undefined) pos.sortOrder = data.sortOrder;
+      if (data.isActive !== undefined) pos.isActive = data.isActive;
 
-    await AuditLog.create({
-      campusId: req.club.campusId || null,
-      clubId: req.club._id,
-      actorId: req.user._id,
-      action: 'POSITION_UPDATED',
-      targetType: 'ClubPosition',
-      targetId: position._id,
-      metadata: { name: position.name, isActive: position.isActive },
+      await pos.save({ session });
+
+      await AuditLog.create(
+        [
+          {
+            campusId: req.club.campusId || null,
+            clubId: req.club._id,
+            actorId: req.user._id,
+            action: 'POSITION_UPDATED',
+            targetType: 'ClubPosition',
+            targetId: pos._id,
+            metadata: { name: pos.name, isActive: pos.isActive },
+          },
+        ],
+        { session }
+      );
+
+      return pos;
     });
 
     return res.json({
@@ -427,6 +446,12 @@ export async function updatePosition(req, res, next) {
       data: { position },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        error: { code: err.code || 'POSITION_ERROR', message: err.message },
+      });
+    }
     next(err);
   }
 }
@@ -497,119 +522,78 @@ export async function deletePosition(req, res, next) {
 export async function assignPositionToMember(req, res, next) {
   try {
     const data = assignPositionSchema.parse(req.body);
-    const [position, membership] = await Promise.all([
-      ClubPosition.findOne({ _id: data.positionId, clubId: req.club._id, isActive: true }),
-      ClubMembership.findOne({ clubId: req.club._id, userId: data.userId, status: 'ACTIVE' }),
-    ]);
-
-    if (!position) {
-      return res.status(404).json({
-        success: false,
-        error: { code: 'POSITION_NOT_FOUND', message: 'Active position not found in this organization.' },
-      });
-    }
-
-    let resolvedMembership = membership;
-    if (!resolvedMembership) {
-      const legacy = await Membership.findOne({
-        clubId: req.club._id,
-        userId: data.userId,
-        status: 'ACTIVE',
-      });
-      if (!legacy) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'MEMBER_NOT_ACTIVE', message: 'User must be an active member before assigning a position.' },
-        });
-      }
-      resolvedMembership = await ClubMembership.create({
-        campusId: req.club.campusId || null,
-        clubId: req.club._id,
-        userId: data.userId,
-        status: 'ACTIVE',
-        joinedAt: legacy.joinedAt || new Date(),
-        legacyRole: legacy.clubRole,
-      });
-    }
-
     const termId = data.academicTermId || req.club.activeTermId || null;
-    const session = await mongoose.startSession();
-    let assignment = null;
 
-    try {
-      await session.withTransaction(async () => {
-        const existingDuplicate = await ClubPositionAssignment.findOne({
+    const assignment = await withSerializableTransaction(async (session) => {
+      let resolvedMembership = await ClubMembership.findOne({
+        clubId: req.club._id,
+        userId: data.userId,
+        status: 'ACTIVE',
+      }).session(session);
+
+      if (!resolvedMembership) {
+        const legacy = await Membership.findOne({
           clubId: req.club._id,
           userId: data.userId,
-          positionId: position._id,
           status: 'ACTIVE',
         }).session(session);
-
-        if (existingDuplicate) {
-          const err = new Error('Member already holds this active position.');
-          err.statusCode = 409;
-          err.code = 'ALREADY_ASSIGNED';
+        if (!legacy) {
+          const err = new Error('User must be an active member before assigning a position.');
+          err.statusCode = 400;
+          err.code = 'MEMBER_NOT_ACTIVE';
           throw err;
         }
-
-        if (position.maxHolders) {
-          // Acquire document write lock on parent ClubPosition to serialize concurrent maxHolders checks
-          await ClubPosition.findOneAndUpdate(
-            { _id: position._id, clubId: req.club._id },
-            { $inc: { __v: 1 } },
-            { session }
-          );
-          const count = await ClubPositionAssignment.countDocuments({
-            clubId: req.club._id,
-            positionId: position._id,
-            status: 'ACTIVE',
-          }).session(session);
-          if (count >= position.maxHolders) {
-            const err = new Error(`${position.name} allows at most ${position.maxHolders} concurrent holder(s).`);
-            err.statusCode = 409;
-            err.code = 'HOLDER_LIMIT_REACHED';
-            throw err;
-          }
-        }
-
-        const [created] = await ClubPositionAssignment.create(
+        const [createdMem] = await ClubMembership.create(
           [
             {
               campusId: req.club.campusId || null,
               clubId: req.club._id,
-              membershipId: resolvedMembership._id,
               userId: data.userId,
-              positionId: position._id,
-              academicTermId: termId,
-              termLabel: data.termLabel || '',
-              effectiveFrom: new Date(),
-              effectiveTo: data.effectiveTo ? new Date(data.effectiveTo) : null,
               status: 'ACTIVE',
-              assignedById: req.user._id,
+              joinedAt: legacy.joinedAt || new Date(),
+              legacyRole: legacy.clubRole,
             },
           ],
           { session }
         );
-        assignment = created;
+        resolvedMembership = createdMem;
+      }
+
+      const { assignment: created } = await assignPositionAtomically({
+        club: req.club,
+        membershipId: resolvedMembership._id,
+        userId: data.userId,
+        positionId: data.positionId,
+        academicTermId: termId,
+        termLabel: data.termLabel || '',
+        effectiveTo: data.effectiveTo || null,
+        assignedById: req.user._id,
+        conflictOnCapacity: true,
+        session,
       });
-    } finally {
-      await session.endSession();
-    }
+
+      await AuditLog.create(
+        [
+          {
+            campusId: req.club.campusId || null,
+            clubId: req.club._id,
+            actorId: req.user._id,
+            action: 'POSITION_ASSIGNED',
+            targetType: 'ClubPositionAssignment',
+            targetId: created._id,
+            metadata: { targetUserId: data.userId, positionId: data.positionId },
+          },
+        ],
+        { session }
+      );
+
+      return created;
+    });
 
     const populated = await ClubPositionAssignment.findById(assignment._id)
       .populate('positionId', 'name permissions isLeadership departmentId')
       .populate('userId', 'fullName email avatarUrl department')
       .populate('academicTermId', 'name isCurrent');
-
-    await AuditLog.create({
-      campusId: req.club.campusId || null,
-      clubId: req.club._id,
-      actorId: req.user._id,
-      action: 'POSITION_ASSIGNED',
-      targetType: 'ClubPositionAssignment',
-      targetId: assignment._id,
-      metadata: { targetUserId: data.userId, positionId: position._id.toString() },
-    });
 
     return res.status(201).json({
       success: true,
@@ -1014,18 +998,42 @@ export async function createJoinRequest(req, res, next) {
 
 export async function listJoinRequests(req, res, next) {
   try {
-    const requests = await ClubJoinRequest.find({
-      clubId: req.club._id,
-    })
-      .populate('userId', 'fullName email department avatarUrl')
-      .populate('preferredPositionIds', 'name')
-      .populate('reviewedById', 'fullName')
-      .sort({ createdAt: -1 })
-      .lean();
+    const usePagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const filter = { clubId: req.club._id };
+
+    if (!usePagination) {
+      const requests = await ClubJoinRequest.find(filter)
+        .populate('userId', 'fullName email department avatarUrl')
+        .populate('preferredPositionIds', 'name')
+        .populate('reviewedById', 'fullName')
+        .sort({ createdAt: -1, _id: -1 })
+        .lean();
+
+      return res.json({
+        success: true,
+        data: { joinRequests: requests },
+      });
+    }
+
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
+    const [requests, total] = await Promise.all([
+      ClubJoinRequest.find(filter)
+        .populate('userId', 'fullName email department avatarUrl')
+        .populate('preferredPositionIds', 'name')
+        .populate('reviewedById', 'fullName')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      ClubJoinRequest.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { joinRequests: requests },
+      data: {
+        joinRequests: requests,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -1035,135 +1043,117 @@ export async function listJoinRequests(req, res, next) {
 export async function reviewJoinRequest(req, res, next) {
   try {
     const data = reviewJoinRequestSchema.parse(req.body);
-    const session = await mongoose.startSession();
-    let requestDoc = null;
+    const requestDoc = await withSerializableTransaction(async (session) => {
+      const claimed = await ClubJoinRequest.findOneAndUpdate(
+        {
+          _id: req.params.requestId,
+          clubId: req.club._id,
+          status: 'PENDING',
+        },
+        {
+          $set: {
+            status: data.decision,
+            reviewedById: req.user._id,
+            reviewedAt: new Date(),
+            reviewNotes: data.reviewNotes || '',
+          },
+        },
+        { new: true, session }
+      );
 
-    try {
-      await session.withTransaction(async () => {
-        requestDoc = await ClubJoinRequest.findOneAndUpdate(
-          {
-            _id: req.params.requestId,
-            clubId: req.club._id,
-            status: 'PENDING',
-          },
-          {
-            $set: {
-              status: data.decision,
-              reviewedById: req.user._id,
-              reviewedAt: new Date(),
-              reviewNotes: data.reviewNotes || '',
-            },
-          },
-          { new: true, session }
+      if (!claimed) {
+        const exists = await ClubJoinRequest.exists({
+          _id: req.params.requestId,
+          clubId: req.club._id,
+        }).session(session);
+        const err = new Error(
+          exists ? 'Join request has already been processed.' : 'Pending join request not found.'
         );
+        err.statusCode = exists ? 409 : 404;
+        err.code = exists ? 'JOIN_REQUEST_ALREADY_PROCESSED' : 'JOIN_REQUEST_NOT_FOUND';
+        throw err;
+      }
 
-        if (!requestDoc) {
-          const err = new Error('Pending join request not found.');
-          err.statusCode = 404;
-          err.code = 'JOIN_REQUEST_NOT_FOUND';
-          throw err;
+      if (data.decision === 'APPROVED') {
+        let clubMembership = await ClubMembership.findOne({
+          clubId: req.club._id,
+          userId: claimed.userId,
+        }).session(session);
+
+        if (clubMembership) {
+          clubMembership.status = 'ACTIVE';
+          clubMembership.suspendedAt = null;
+          clubMembership.leftAt = null;
+          clubMembership.leftReason = '';
+          await clubMembership.save({ session });
+        } else {
+          const [createdMem] = await ClubMembership.create(
+            [
+              {
+                campusId: req.club.campusId || null,
+                clubId: req.club._id,
+                userId: claimed.userId,
+                status: 'ACTIVE',
+                joinedAt: new Date(),
+              },
+            ],
+            { session }
+          );
+          clubMembership = createdMem;
         }
 
-        if (data.decision === 'APPROVED') {
-          let clubMembership = await ClubMembership.findOne({
-            clubId: req.club._id,
-            userId: requestDoc.userId,
-          }).session(session);
-
-          if (clubMembership) {
-            clubMembership.status = 'ACTIVE';
-            clubMembership.suspendedAt = null;
-            clubMembership.leftAt = null;
-            await clubMembership.save({ session });
-          } else {
-            const [createdMem] = await ClubMembership.create(
-              [
-                {
-                  campusId: req.club.campusId || null,
-                  clubId: req.club._id,
-                  userId: requestDoc.userId,
-                  status: 'ACTIVE',
-                  joinedAt: new Date(),
-                },
-              ],
-              { session }
-            );
-            clubMembership = createdMem;
-          }
-
-          if (req.club.campusId && req.club.activeTermId) {
-            await Membership.findOneAndUpdate(
-              {
+        if (req.club.campusId && req.club.activeTermId) {
+          await Membership.findOneAndUpdate(
+            {
+              campusId: req.club.campusId,
+              clubId: req.club._id,
+              userId: claimed.userId,
+              academicTermId: req.club.activeTermId,
+            },
+            {
+              $setOnInsert: {
                 campusId: req.club.campusId,
                 clubId: req.club._id,
-                userId: requestDoc.userId,
+                userId: claimed.userId,
                 academicTermId: req.club.activeTermId,
+                clubRole: 'GENERAL_MEMBER',
               },
-              {
-                $setOnInsert: {
-                  campusId: req.club.campusId,
-                  clubId: req.club._id,
-                  userId: requestDoc.userId,
-                  academicTermId: req.club.activeTermId,
-                  clubRole: 'GENERAL_MEMBER',
-                },
-                $set: { status: 'ACTIVE' },
-              },
-              { upsert: true, session }
-            );
-          }
-
-          for (const posId of data.assignPositionIds || []) {
-            const pos = await ClubPosition.findOne({ _id: posId, clubId: req.club._id, isActive: true }).session(session);
-            if (!pos) continue;
-            if (pos.maxHolders) {
-              await ClubPosition.findOneAndUpdate(
-                { _id: pos._id, clubId: req.club._id },
-                { $inc: { __v: 1 } },
-                { session }
-              );
-              const count = await ClubPositionAssignment.countDocuments({
-                clubId: req.club._id,
-                positionId: pos._id,
-                status: 'ACTIVE',
-              }).session(session);
-              if (count >= pos.maxHolders) {
-                const err = new Error(`${pos.name} allows at most ${pos.maxHolders} concurrent holder(s).`);
-                err.statusCode = 409;
-                err.code = 'HOLDER_LIMIT_REACHED';
-                throw err;
-              }
-            }
-            const already = await ClubPositionAssignment.findOne({
-              clubId: req.club._id,
-              userId: requestDoc.userId,
-              positionId: pos._id,
-              status: 'ACTIVE',
-            }).session(session);
-            if (!already) {
-              await ClubPositionAssignment.create(
-                [
-                  {
-                    campusId: req.club.campusId || null,
-                    clubId: req.club._id,
-                    membershipId: clubMembership._id,
-                    userId: requestDoc.userId,
-                    positionId: pos._id,
-                    academicTermId: req.club.activeTermId || null,
-                    effectiveFrom: new Date(),
-                    status: 'ACTIVE',
-                    assignedById: req.user._id,
-                  },
-                ],
-                { session }
-              );
-            }
-          }
+              $set: { status: 'ACTIVE' },
+            },
+            { upsert: true, session }
+          );
         }
-      });
-    } finally {
-      await session.endSession();
-    }
+
+        for (const posId of data.assignPositionIds || []) {
+          await assignPositionAtomically({
+            club: req.club,
+            membershipId: clubMembership._id,
+            userId: claimed.userId,
+            positionId: posId,
+            academicTermId: req.club.activeTermId || null,
+            assignedById: req.user._id,
+            conflictOnCapacity: true,
+            session,
+          });
+        }
+      }
+
+      await AuditLog.create(
+        [
+          {
+            campusId: req.club.campusId || null,
+            clubId: req.club._id,
+            actorId: req.user._id,
+            action: `JOIN_REQUEST_${data.decision}`,
+            targetType: 'ClubJoinRequest',
+            targetId: claimed._id,
+          },
+        ],
+        { session }
+      );
+
+      return claimed;
+    });
 
     if (data.decision === 'APPROVED') {
       await Notification.create({
@@ -1176,20 +1166,17 @@ export async function reviewJoinRequest(req, res, next) {
       });
     }
 
-    await AuditLog.create({
-      campusId: req.club.campusId || null,
-      clubId: req.club._id,
-      actorId: req.user._id,
-      action: `JOIN_REQUEST_${data.decision}`,
-      targetType: 'ClubJoinRequest',
-      targetId: requestDoc._id,
-    });
-
     return res.json({
       success: true,
       data: { joinRequest: requestDoc },
     });
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'CONFLICT', message: 'Conflicting concurrent membership or assignment.' },
+      });
+    }
     if (err.statusCode) {
       return res.status(err.statusCode).json({
         success: false,

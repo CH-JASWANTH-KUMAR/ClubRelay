@@ -116,9 +116,31 @@ const clubSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['DRAFT', 'PENDING_REVIEW', 'ACTIVE', 'PROBATION', 'INACTIVE'],
+      enum: ['DRAFT', 'PENDING_REVIEW', 'ACTIVE', 'PROBATION', 'INACTIVE', 'ARCHIVED'],
       default: 'ACTIVE',
       index: true,
+    },
+    statusReason: {
+      type: String,
+      default: '',
+    },
+    reviewedById: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
+    },
+    archivedById: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
     setupStep: {
       type: Number,

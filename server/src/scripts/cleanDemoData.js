@@ -7,6 +7,13 @@ import {
   AcademicTerm,
   Club,
   Membership,
+  ClubMembership,
+  ClubDepartment,
+  ClubPosition,
+  ClubPositionAssignment,
+  ClubInvitation,
+  ClubJoinRequest,
+  CampusRequest,
   Event,
   EventTask,
   EventTemplate,
@@ -119,6 +126,45 @@ export async function cleanDemoData({
   });
   const demoMembershipIds = demoMemberships.map((m) => m._id);
 
+  const demoClubMemberships = await ClubMembership.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }, { userId: { $in: demoUserIds } }],
+  });
+  const demoClubMembershipIds = demoClubMemberships.map((m) => m._id);
+
+  const demoPositionAssignments = await ClubPositionAssignment.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }, { userId: { $in: demoUserIds } }],
+  });
+  const demoPositionAssignmentIds = demoPositionAssignments.map((a) => a._id);
+
+  const demoPositions = await ClubPosition.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
+  });
+  const demoPositionIds = demoPositions.map((p) => p._id);
+
+  const demoDepartments = await ClubDepartment.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
+  });
+  const demoDepartmentIds = demoDepartments.map((d) => d._id);
+
+  const demoInvitations = await ClubInvitation.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
+  });
+  const demoInvitationIds = demoInvitations.map((i) => i._id);
+
+  const demoJoinRequests = await ClubJoinRequest.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }, { userId: { $in: demoUserIds } }],
+  });
+  const demoJoinRequestIds = demoJoinRequests.map((r) => r._id);
+
+  const demoCampusRequests = await CampusRequest.find({
+    $or: [
+      { provisionedCampusId: { $in: demoCampusIds } },
+      { domain: { $in: DEMO_CAMPUS_DOMAINS } },
+      { userId: { $in: demoUserIds } },
+    ],
+  });
+  const demoCampusRequestIds = demoCampusRequests.map((r) => r._id);
+
   const demoEvents = await Event.find({
     $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
   });
@@ -180,11 +226,18 @@ export async function cleanDemoData({
 
   const recordSummary = [
     { name: 'Campuses', count: demoCampuses.length, sample: sampleFormat(demoCampuses) },
+    { name: 'CampusRequests', count: demoCampusRequests.length, sample: sampleFormat(demoCampusRequests) },
     { name: 'Users', count: demoUsers.length, sample: sampleFormat(demoUsers) },
     { name: 'FederatedIdentity', count: demoFederated.length, sample: sampleFormat(demoFederated) },
     { name: 'AcademicTerms', count: demoTerms.length, sample: sampleFormat(demoTerms) },
     { name: 'Clubs', count: demoClubs.length, sample: sampleFormat(demoClubs) },
     { name: 'Memberships', count: demoMemberships.length, sample: sampleFormat(demoMemberships) },
+    { name: 'ClubMemberships', count: demoClubMemberships.length, sample: sampleFormat(demoClubMemberships) },
+    { name: 'ClubDepartments', count: demoDepartments.length, sample: sampleFormat(demoDepartments) },
+    { name: 'ClubPositions', count: demoPositions.length, sample: sampleFormat(demoPositions) },
+    { name: 'PositionAssignments', count: demoPositionAssignments.length, sample: sampleFormat(demoPositionAssignments) },
+    { name: 'ClubInvitations', count: demoInvitations.length, sample: sampleFormat(demoInvitations) },
+    { name: 'ClubJoinRequests', count: demoJoinRequests.length, sample: sampleFormat(demoJoinRequests) },
     { name: 'Events', count: demoEvents.length, sample: sampleFormat(demoEvents) },
     { name: 'EventTasks', count: demoEventTasks.length, sample: sampleFormat(demoEventTasks) },
     { name: 'EventTemplates', count: demoTemplates.length, sample: sampleFormat(demoTemplates) },
@@ -237,8 +290,15 @@ export async function cleanDemoData({
       await EventTemplate.deleteMany({ _id: { $in: demoTemplateIds } }, { session });
       await EventTask.deleteMany({ _id: { $in: demoEventTaskIds } }, { session });
       await Event.deleteMany({ _id: { $in: demoEventIds } }, { session });
+      await ClubPositionAssignment.deleteMany({ _id: { $in: demoPositionAssignmentIds } }, { session });
+      await ClubJoinRequest.deleteMany({ _id: { $in: demoJoinRequestIds } }, { session });
+      await ClubInvitation.deleteMany({ _id: { $in: demoInvitationIds } }, { session });
+      await ClubPosition.deleteMany({ _id: { $in: demoPositionIds } }, { session });
+      await ClubDepartment.deleteMany({ _id: { $in: demoDepartmentIds } }, { session });
+      await ClubMembership.deleteMany({ _id: { $in: demoClubMembershipIds } }, { session });
       await Membership.deleteMany({ _id: { $in: demoMembershipIds } }, { session });
       await Club.deleteMany({ _id: { $in: demoClubIds } }, { session });
+      await CampusRequest.deleteMany({ _id: { $in: demoCampusRequestIds } }, { session });
       await AcademicTerm.deleteMany({ _id: { $in: demoTermIds } }, { session });
       await User.deleteMany({ _id: { $in: demoUserIds } }, { session });
       await Campus.deleteMany({ _id: { $in: demoCampusIds } }, { session });

@@ -1,4 +1,4 @@
-import { Club, Membership } from '../models/index.js';
+import { Club } from '../models/index.js';
 import { resolveClubAccess } from '../services/rbacService.js';
 
 export function requireCampusRole(...allowedRoles) {
@@ -16,6 +16,29 @@ export function requireCampusRole(...allowedRoles) {
         error: {
           code: 'FORBIDDEN_CAMPUS_ROLE',
           message: 'You do not have the required campus permissions for this action.',
+        },
+      });
+    }
+
+    next();
+  };
+}
+
+export function requirePlatformAdmin() {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+      });
+    }
+
+    if (req.user.platformRole !== 'PLATFORM_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_PLATFORM_ADMIN',
+          message: 'Platform administrator authority is required for this governance operation.',
         },
       });
     }

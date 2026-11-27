@@ -40,8 +40,28 @@ const campusRequestSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['SUBMITTED', 'UNDER_REVIEW', 'PROVISIONED'],
+      enum: ['SUBMITTED', 'UNDER_REVIEW', 'PROVISIONED', 'REJECTED'],
       default: 'SUBMITTED',
+      index: true,
+    },
+    rejectionReason: {
+      type: String,
+      default: '',
+      maxlength: 500,
+    },
+    reviewedById: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    provisionedCampusId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Campus',
+      default: null,
     },
   },
   {

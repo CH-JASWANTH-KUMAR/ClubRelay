@@ -940,10 +940,21 @@ export async function completeHandover(req, res, next) {
             { new: true, session }
           );
           if (posDoc?.maxHolders) {
+            await ClubPositionAssignment.updateMany(
+              {
+                clubId: handover.clubId,
+                positionId: handover.positionId,
+                status: 'ACTIVE',
+                effectiveTo: { $ne: null, $lte: now },
+              },
+              { $set: { status: 'ENDED', endedAt: now } },
+              { session }
+            );
             const activeCount = await ClubPositionAssignment.countDocuments({
               clubId: handover.clubId,
               positionId: handover.positionId,
               status: 'ACTIVE',
+              $or: [{ effectiveTo: null }, { effectiveTo: { $gt: now } }],
             }).session(session);
             if (activeCount >= posDoc.maxHolders) {
               await session.abortTransaction();
@@ -1178,6 +1189,13 @@ export async function completeHandover(req, res, next) {
             },
           });
         }
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'WRITE_CONFLICT',
+            message: 'Concurrent modification conflict while completing handover. Please retry.',
+          },
+        });
       }
 
       throw transactionErr;
