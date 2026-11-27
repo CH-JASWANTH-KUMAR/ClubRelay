@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { Settings, Calendar, ShieldAlert, Save, Plus, ArrowRightLeft } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -18,6 +19,7 @@ export function OrganizationSettings() {
   const canTransferOwnership = hasClubCapability('club.transfer_ownership', clubId);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [club, setClub] = useState(null);
   const [members, setMembers] = useState([]);
@@ -44,15 +46,15 @@ export function OrganizationSettings() {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [clubRes, structRes, memRes] = await Promise.all([
-        fetch(`/api/v1/clubs/${clubId}`, { credentials: 'include' }),
-        fetch(`/api/v1/clubs/${clubId}/structure`, { credentials: 'include' }),
-        fetch(`/api/v1/clubs/${clubId}/members`, { credentials: 'include' }),
+      setLoadError('');
+      const [clubJson, structJson, memJson] = await Promise.all([
+        apiClient.get(`/api/v1/clubs/${clubId}`),
+        apiClient.get(`/api/v1/clubs/${clubId}/structure`).catch(() => null),
+        apiClient.get(`/api/v1/clubs/${clubId}/members`).catch(() => null),
       ]);
 
-      if (clubRes.ok) {
-        const json = await clubRes.json();
-        const c = json.data.club;
+      const c = clubJson?.data?.club;
+      if (c) {
         setClub(c);
         setHasJoinCode(Boolean(c.hasJoinCode));
         setForm({
@@ -69,17 +71,15 @@ export function OrganizationSettings() {
         });
       }
 
-      if (structRes.ok) {
-        const sJson = await structRes.json();
-        setTerms(sJson.data.terms || []);
+      if (structJson?.data?.terms) {
+        setTerms(structJson.data.terms);
       }
 
-      if (memRes.ok) {
-        const mJson = await memRes.json();
-        setMembers(mJson.data.members || []);
+      if (memJson?.data?.members) {
+        setMembers(memJson.data.members);
       }
     } catch (err) {
-      console.error(err);
+      setLoadError(getApiErrorMessage(err, 'Unable to load organization settings.'));
     } finally {
       setLoading(false);
     }
@@ -93,22 +93,15 @@ export function OrganizationSettings() {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/settings`, {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...form,
-          activeTermId: form.activeTermId || null,
-        }),
+      await apiClient.put(`/api/v1/clubs/${clubId}/settings`, {
+        ...form,
+        activeTermId: form.activeTermId || null,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Could not update settings.');
       addToast('Organization settings updated.', 'success');
       await refreshUser();
       loadData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Could not update settings.'), 'error');
     } finally {
       setSaving(false);
     }
@@ -118,44 +111,45 @@ export function OrganizationSettings() {
     e.preventDefault();
     if (!newTerm.name.trim() || !newTerm.startDate || !newTerm.endDate) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/terms`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...newTerm, setActive: true }),
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/terms`, {
+        ...newTerm,
+        setActive: true,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to create term.');
       addToast(`Created term "${json.data.term.name}" and set active.`, 'success');
       setNewTerm({ name: '', startDate: '', endDate: '' });
       await refreshUser();
       loadData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to create term.'), 'error');
     }
   };
 
   const handleTransferOwnership = async () => {
     if (!newOwnerId) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/transfer-ownership`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newOwnerId }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Transfer failed.');
+      await apiClient.post(`/api/v1/clubs/${clubId}/transfer-ownership`, { newOwnerId });
       addToast('Primary workspace ownership transferred.', 'success');
       await refreshUser();
       loadData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Transfer failed.'), 'error');
     }
   };
 
   if (loading) {
     return <div className="h-64 rounded-2xl bg-subtle animate-pulse" />;
+  }
+
+  if (loadError && !club) {
+    return (
+      <div role="alert" className="max-w-lg rounded-2xl bg-surface border border-border p-6 space-y-3">
+        <h3 className="font-heading text-base font-bold text-ink">Unable to Load Settings</h3>
+        <p className="text-xs text-mutedSlate">{loadError}</p>
+        <Button size="sm" variant="outline" onClick={loadData}>
+          Try Again
+        </Button>
+      </div>
+    );
   }
 
   return (
@@ -233,20 +227,13 @@ export function OrganizationSettings() {
                   className="text-brand-600 hover:underline font-medium"
                   onClick={async () => {
                     try {
-                      const res = await fetch(`/api/v1/clubs/${clubId}/join-code/rotate`, {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(form.joinCode.trim() ? { joinCode: form.joinCode.trim() } : {}),
-                      });
-                      const json = await res.json();
-                      if (!res.ok) throw new Error(json.error?.message || 'Failed to rotate join code.');
+                      const json = await apiClient.post(`/api/v1/clubs/${clubId}/join-code/rotate`, form.joinCode.trim() ? { joinCode: form.joinCode.trim() } : {});
                       setRevealedJoinCode(json.data.joinCode);
                       setHasJoinCode(true);
                       setForm((p) => ({ ...p, joinCode: '' }));
                       addToast(`New join code: ${json.data.joinCode} (copy now — stored hashed)`, 'success');
                     } catch (err) {
-                      addToast(err.message, 'error');
+                      addToast(getApiErrorMessage(err, 'Failed to rotate join code.'), 'error');
                     }
                   }}
                 >
@@ -258,17 +245,12 @@ export function OrganizationSettings() {
                     className="text-coral-600 hover:underline font-medium"
                     onClick={async () => {
                       try {
-                        const res = await fetch(`/api/v1/clubs/${clubId}/join-code`, {
-                          method: 'DELETE',
-                          credentials: 'include',
-                        });
-                        const json = await res.json();
-                        if (!res.ok) throw new Error(json.error?.message || 'Failed to revoke join code.');
+                        await apiClient.delete(`/api/v1/clubs/${clubId}/join-code`);
                         setHasJoinCode(false);
                         setRevealedJoinCode('');
                         addToast('Join code revoked.', 'success');
                       } catch (err) {
-                        addToast(err.message, 'error');
+                        addToast(getApiErrorMessage(err, 'Failed to revoke join code.'), 'error');
                       }
                     }}
                   >
@@ -292,7 +274,10 @@ export function OrganizationSettings() {
             disabled={!canManageSettings}
             onChange={(e) => setForm((p) => ({ ...p, activeTermId: e.target.value }))}
             options={[
-              { value: '', label: 'Select active term...' },
+              {
+                value: '',
+                label: terms.length === 0 ? 'Current term not configured' : 'Select active term...',
+              },
               ...terms.map((t) => ({ value: t._id, label: t.name })),
             ]}
           />

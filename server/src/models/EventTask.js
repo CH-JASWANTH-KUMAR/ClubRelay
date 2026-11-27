@@ -36,7 +36,7 @@ const eventTaskSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['TODO', 'IN_PROGRESS', 'BLOCKED', 'DONE'],
+      enum: ['TODO', 'IN_PROGRESS', 'REVIEW', 'BLOCKED', 'DONE'],
       default: 'TODO',
       required: true,
       index: true,

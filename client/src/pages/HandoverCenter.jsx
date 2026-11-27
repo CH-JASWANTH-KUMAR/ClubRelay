@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { Card, CardHeader } from '../components/ui/Card';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Progress } from '../components/ui/Progress';
@@ -25,6 +26,9 @@ import {
   BookOpen,
   Users,
   Lock,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 
 const SECTIONS = [
@@ -44,9 +48,12 @@ export function HandoverCenter() {
   const { addToast } = useToast();
 
   const [handovers, setHandovers] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [activeHandover, setActiveHandover] = useState(null);
   const [activeSectionKey, setActiveSectionKey] = useState('roleResponsibilities');
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
   const [isAdvisoryView, setIsAdvisoryView] = useState(false);
 
@@ -55,10 +62,13 @@ export function HandoverCenter() {
   const [clubMembers, setClubMembers] = useState([]);
   const [positions, setPositions] = useState([]);
 
-  // Modals
+  // Modals & action loading states
   const [showInitiateModal, setShowInitiateModal] = useState(false);
   const [showAcknowledgeModal, setShowAcknowledgeModal] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
+  const [showCompleteConfirmModal, setShowCompleteConfirmModal] = useState(false);
+  const [completingTransition, setCompletingTransition] = useState(false);
+  const [completeError, setCompleteError] = useState('');
 
   // Forms
   const [initiateForm, setInitiateForm] = useState({
@@ -86,85 +96,49 @@ export function HandoverCenter() {
     [activeHandover?._id, activeSectionKey]
   );
 
-  const fetchTerms = async () => {
+  const fetchTerms = useCallback(async () => {
     try {
       const campusId = user?.campusId?._id || user?.campusId;
-      if (!campusId) return;
-      const res = await fetch(`/api/v1/campuses/${campusId}/terms`);
-      if (res && res.ok) {
-        const json = await res.json();
-        const loadedTerms = json.data?.terms || [];
-        setTerms(loadedTerms);
-        const current = loadedTerms.find((t) => t.isCurrent) || loadedTerms[0];
-        const future = loadedTerms.find((t) => !t.isCurrent) || current;
-        setInitiateForm((prev) => ({
-          ...prev,
-          fromTermId: prev.fromTermId || current?._id || '',
-          toTermId: prev.toTermId || future?._id || '',
-        }));
-      }
-    } catch (err) {
-      console.error(err);
+      const json = campusId
+        ? await apiClient.get(`/api/v1/campuses/${campusId}/terms`)
+        : await apiClient.get(`/api/v1/clubs/${clubId}/structure`);
+      const loadedTerms = json?.data?.terms || [];
+      setTerms(loadedTerms);
+      const current = loadedTerms.find((t) => t.isCurrent) || loadedTerms[0];
+      const future = loadedTerms.find((t) => !t.isCurrent) || current;
+      setInitiateForm((prev) => ({
+        ...prev,
+        fromTermId: prev.fromTermId || current?._id || '',
+        toTermId: prev.toTermId || future?._id || '',
+      }));
+    } catch {
+      // Optional term metadata fallback handled gracefully in UI
     }
-  };
+  }, [user?.campusId, clubId]);
 
-  const fetchClubMembers = async (termId) => {
-    try {
-      if (!clubId) return;
-      const url = termId
-        ? `/api/v1/clubs/${clubId}/members?academicTermId=${termId}`
-        : `/api/v1/clubs/${clubId}/members`;
-      const res = await fetch(url);
-      if (res && res.ok) {
-        const json = await res.json();
-        setClubMembers(json.data?.members || []);
-        if (json.data?.positions) setPositions(json.data.positions);
+  const fetchClubMembers = useCallback(
+    async (termId) => {
+      try {
+        if (!clubId) return;
+        const url = termId
+          ? `/api/v1/clubs/${clubId}/members?academicTermId=${termId}`
+          : `/api/v1/clubs/${clubId}/members`;
+        const json = await apiClient.get(url);
+        setClubMembers(json?.data?.members || []);
+        if (json?.data?.positions) setPositions(json.data.positions);
+      } catch {
+        // Handled cleanly if restricted
       }
-    } catch (err) {
-      console.error(err);
-    }
-  };
+    },
+    [clubId]
+  );
 
-  const fetchHandovers = async () => {
-    try {
-      setLoading(true);
-      setAccessDenied(false);
-      const res = await fetch(`/api/v1/clubs/${clubId}/handovers`);
-      if (res && res.status === 403) {
-        setAccessDenied(true);
-        setHandovers([]);
-        setActiveHandover(null);
-        return;
-      }
-      if (res && res.ok) {
-        const json = await res.json();
-        const list = json.data?.handovers || [];
-        setHandovers(list);
-        if (list.length > 0) {
-          fetchHandoverDetail(list[0]._id);
-        } else {
-          setActiveHandover(null);
-        }
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchHandoverDetail = async (id) => {
-    try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/handovers/${id}`);
-      if (res && res.status === 403) {
-        setAccessDenied(true);
-        setActiveHandover(null);
-        return;
-      }
-      if (res && res.ok) {
+  const fetchHandoverDetail = useCallback(
+    async (id) => {
+      try {
+        const json = await apiClient.get(`/api/v1/clubs/${clubId}/handovers/${id}`);
         setAccessDenied(false);
-        const json = await res.json();
-        const h = json.data?.handover;
+        const h = json?.data?.handover;
         setActiveHandover(h);
         setIsAdvisoryView(
           user?.campusRole === 'FACULTY_COORDINATOR' &&
@@ -174,18 +148,52 @@ export function HandoverCenter() {
         const currentSec = h?.sections?.[activeSectionKey];
         setSectionContent(currentSec?.content || '');
         setIsSectionCompleted(!!currentSec?.completed);
+      } catch (err) {
+        if (err?.status === 403) {
+          setAccessDenied(true);
+          setActiveHandover(null);
+          return;
+        }
+        addToast(getApiErrorMessage(err, 'Unable to load handover package'), 'error');
+      }
+    },
+    [clubId, user?.campusRole, activeSectionKey, addToast]
+  );
+
+  const fetchHandovers = useCallback(async () => {
+    if (!clubId) return;
+    try {
+      setLoading(true);
+      setErrorMessage('');
+      setAccessDenied(false);
+      const json = await apiClient.get(`/api/v1/clubs/${clubId}/handovers?page=${page}&limit=20`);
+      const list = Array.isArray(json?.data?.handovers) ? json.data.handovers : [];
+      setHandovers(list);
+      setPagination(json?.data?.pagination || null);
+      if (list.length > 0) {
+        await fetchHandoverDetail(list[0]._id);
+      } else {
+        setActiveHandover(null);
       }
     } catch (err) {
-      console.error(err);
+      if (err?.status === 403) {
+        setAccessDenied(true);
+        setHandovers([]);
+        setActiveHandover(null);
+        return;
+      }
+      setErrorMessage(getApiErrorMessage(err, 'Failed to load handover packages.'));
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [clubId, page, fetchHandoverDetail]);
 
   useEffect(() => {
     if (clubId) {
       fetchHandovers();
       fetchTerms();
     }
-  }, [clubId]);
+  }, [clubId, page]);
 
   useEffect(() => {
     if (user?.campusRole === 'CAMPUS_ADMIN' && initiateForm.fromTermId) {
@@ -204,60 +212,57 @@ export function HandoverCenter() {
   const handleSaveSection = async (markComplete = null) => {
     try {
       const completed = markComplete !== null ? markComplete : isSectionCompleted;
-      const res = await fetch(`/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/section`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const json = await apiClient.put(
+        `/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/section`,
+        {
           sectionName: activeSectionKey,
           content: sectionContent,
           completed,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to save section');
+        }
+      );
 
       addToast(json.message || 'Section saved successfully', 'success');
       setActiveHandover(json.data?.handover);
       setIsSectionCompleted(completed);
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to save section'), 'error');
     }
   };
 
   const handleAcknowledge = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/acknowledge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reviewNotes }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to acknowledge');
+      const json = await apiClient.post(
+        `/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/acknowledge`,
+        { reviewNotes }
+      );
 
       addToast('Handover formally acknowledged by incoming officer!', 'success');
       setShowAcknowledgeModal(false);
       setActiveHandover(json.data?.handover);
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to acknowledge'), 'error');
     }
   };
 
   const handleCompleteTransition = async () => {
-    if (!window.confirm('Are you sure you want to finalize this leadership transition? Executive roles will be transferred.')) {
-      return;
-    }
+    if (!activeHandover?._id || completingTransition) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/complete`, {
-        method: 'POST',
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to complete transition');
+      setCompletingTransition(true);
+      setCompleteError('');
+      const json = await apiClient.post(
+        `/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/complete`
+      );
 
-      addToast(json.message, 'success');
-      fetchHandoverDetail(activeHandover._id);
+      addToast(json?.message || 'Leadership handover completed successfully', 'success');
+      setShowCompleteConfirmModal(false);
+      await fetchHandoverDetail(activeHandover._id);
     } catch (err) {
-      addToast(err.message, 'error');
+      const msg = getApiErrorMessage(err, 'Failed to complete transition');
+      setCompleteError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setCompletingTransition(false);
     }
   };
 
@@ -293,13 +298,7 @@ export function HandoverCenter() {
         }
       }
 
-      const res = await fetch(`/api/v1/clubs/${clubId}/handovers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to initiate handover');
+      await apiClient.post(`/api/v1/clubs/${clubId}/handovers`, payload);
 
       addToast('Leadership transition package initialized!', 'success');
       setShowInitiateModal(false);
@@ -310,7 +309,7 @@ export function HandoverCenter() {
       }));
       fetchHandovers();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to initiate handover'), 'error');
     }
   };
 
@@ -410,6 +409,14 @@ export function HandoverCenter() {
         <Card className="text-center py-12 text-xs text-charcoal-500 font-medium">
           Loading handover packages…
         </Card>
+      ) : errorMessage ? (
+        <Card role="alert" className="text-center py-10 space-y-3">
+          <AlertTriangle className="w-8 h-8 text-red-500 mx-auto" />
+          <p className="text-xs text-charcoal-700 font-medium">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={fetchHandovers}>
+            Retry
+          </Button>
+        </Card>
       ) : !activeHandover ? (
         <Card className="text-center py-12">
           <ArrowRightLeft className="w-10 h-10 text-charcoal-300 mx-auto mb-2" />
@@ -487,7 +494,10 @@ export function HandoverCenter() {
                     <Button
                       size="sm"
                       variant="primary"
-                      onClick={handleCompleteTransition}
+                      onClick={() => {
+                        setCompleteError('');
+                        setShowCompleteConfirmModal(true);
+                      }}
                       disabled={activeHandover.completionPercentage < 100}
                     >
                       Complete Handover
@@ -769,7 +779,12 @@ export function HandoverCenter() {
               Preserved via ClubRelay Institutional Memory System
             </p>
             <div className="mt-2 text-xs font-semibold text-forest-800">
-              {activeHandover?.roleHandover} TRANSITION · 2025-2026 ACADEMIC TERM
+              {activeHandover?.roleHandover} TRANSITION ·{' '}
+              {activeHandover?.fromTermId?.name && activeHandover?.toTermId?.name
+                ? `${activeHandover.fromTermId.name} → ${activeHandover.toTermId.name}`
+                : activeHandover?.fromTermId?.name ||
+                  terms.find((t) => t.isCurrent)?.name ||
+                  'CURRENT TERM NOT CONFIGURED'}
             </div>
           </div>
 
@@ -827,6 +842,72 @@ export function HandoverCenter() {
           </div>
         </div>
       </Modal>
+
+      {/* Finalize Handover Confirmation Modal */}
+      <Modal
+        isOpen={showCompleteConfirmModal}
+        onClose={() => !completingTransition && setShowCompleteConfirmModal(false)}
+        title="Finalize Leadership Transition"
+      >
+        <div className="space-y-4 text-xs text-charcoal-700">
+          <p className="leading-relaxed">
+            Finalizing this handover transfers executive role responsibilities for{' '}
+            <strong>{activeHandover?.positionId?.name || activeHandover?.roleHandover}</strong> to{' '}
+            <strong>{activeHandover?.incomingLeaderId?.fullName || 'the incoming officer'}</strong> and
+            locks this transition dossier.
+          </p>
+          {completeError && (
+            <p role="alert" className="text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
+              {completeError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={completingTransition}
+              onClick={() => setShowCompleteConfirmModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={completingTransition}
+              onClick={handleCompleteTransition}
+            >
+              {completingTransition ? 'Finalizing…' : 'Confirm & Transfer Role'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {pagination && pagination.totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-charcoal-600 pt-2">
+          <span>
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} packages)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasPrevPage}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Previous
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasNextPage}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

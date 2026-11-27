@@ -5,7 +5,7 @@ const approvalSchema = new mongoose.Schema(
     campusId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Campus',
-      required: true,
+      default: null,
       index: true,
     },
     clubId: {
@@ -23,7 +23,7 @@ const approvalSchema = new mongoose.Schema(
     reviewerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      default: null,
       index: true,
     },
     decision: {

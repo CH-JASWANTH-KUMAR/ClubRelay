@@ -11,6 +11,7 @@ import {
   AuditLog,
   Notification,
 } from '../models/index.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 export const HANDOVER_ROLE_MAP = {
   PRESIDENT: {
@@ -110,6 +111,7 @@ const acknowledgeHandoverSchema = z
 
 export async function listHandovers(req, res, next) {
   try {
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
     const isExecutiveOrAdmin =
       req.isCampusAdmin ||
       req.isWorkspaceOwner ||
@@ -117,15 +119,22 @@ export async function listHandovers(req, res, next) {
       req.userCapabilities?.has('handover.approve') ||
       req.isAssignedFaculty;
 
-    const handovers = await Handover.find({
+    const filter = {
       clubId: req.club._id,
-    })
-      .populate('outgoingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
-      .populate('incomingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
-      .populate('positionId', 'name description')
-      .populate('fromTermId', 'name isCurrent')
-      .populate('toTermId', 'name isCurrent')
-      .sort({ createdAt: -1 });
+    };
+
+    const [handovers, total] = await Promise.all([
+      Handover.find(filter)
+        .populate('outgoingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
+        .populate('incomingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
+        .populate('positionId', 'name description')
+        .populate('fromTermId', 'name isCurrent')
+        .populate('toTermId', 'name isCurrent')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      Handover.countDocuments(filter),
+    ]);
 
     const sanitizedHandovers = handovers.map((h) => {
       const isParticipant =
@@ -163,7 +172,10 @@ export async function listHandovers(req, res, next) {
 
     return res.json({
       success: true,
-      data: { handovers: sanitizedHandovers },
+      data: {
+        handovers: sanitizedHandovers,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);

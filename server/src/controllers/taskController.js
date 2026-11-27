@@ -2,12 +2,16 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 import { EventTask, Event, ClubMembership, Membership, User, Notification } from '../models/index.js';
 import { resolveClubAccess } from '../services/rbacService.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
+
+export const TASK_STATUS_VALUES = ['TODO', 'IN_PROGRESS', 'REVIEW', 'BLOCKED', 'DONE'];
 
 const createTaskSchema = z
   .object({
     title: z.string().min(2),
     description: z.string().optional(),
     priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).default('MEDIUM'),
+    status: z.enum(TASK_STATUS_VALUES).optional(),
     dueDate: z.string().optional(),
     assigneeId: z.string().nullable().optional(),
     prerequisiteTaskIds: z.array(z.string()).optional(),
@@ -20,7 +24,7 @@ const updateTaskSchema = z
     description: z.string().optional(),
     priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
     dueDate: z.string().nullable().optional(),
-    status: z.enum(['TODO', 'IN_PROGRESS', 'BLOCKED', 'DONE']).optional(),
+    status: z.enum(TASK_STATUS_VALUES).optional(),
     assigneeId: z.string().nullable().optional(),
     prerequisiteTaskIds: z.array(z.string()).optional(),
   })
@@ -144,14 +148,25 @@ export async function listTasks(req, res, next) {
       });
     }
 
-    const tasks = await EventTask.find({ eventId: event._id, clubId: event.clubId._id || event.clubId })
-      .populate('assigneeId', 'fullName email avatarUrl')
-      .populate('prerequisiteTaskIds', 'title status')
-      .sort({ dueDate: 1, priority: -1 });
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50 });
+    const filter = { eventId: event._id, clubId: event.clubId._id || event.clubId };
+
+    const [tasks, total] = await Promise.all([
+      EventTask.find(filter)
+        .populate('assigneeId', 'fullName email avatarUrl')
+        .populate('prerequisiteTaskIds', 'title status')
+        .sort({ dueDate: 1, priority: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      EventTask.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { tasks },
+      data: {
+        tasks,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -215,6 +230,7 @@ export async function createTask(req, res, next) {
       title: data.title,
       description: data.description || '',
       priority: data.priority,
+      status: data.status || 'TODO',
       dueDate: data.dueDate ? new Date(data.dueDate) : null,
       assigneeId: assigneeCheck.assigneeId,
       prerequisiteTaskIds: prereqCheck.ids,
@@ -409,6 +425,8 @@ export async function deleteTask(req, res, next) {
 
 export async function getMyWorkTasks(req, res, next) {
   try {
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50 });
+
     // Active clubs resolved on auth middleware include both legacy & custom memberships (campus & independent)
     const activeMemberships = req.user.memberships || [];
     const activeClubIds = activeMemberships.map((m) => m.clubId?._id || m.clubId).filter(Boolean);
@@ -426,6 +444,7 @@ export async function getMyWorkTasks(req, res, next) {
         success: true,
         data: {
           tasks: [],
+          pagination: buildPaginationMeta({ page, limit, total: 0 }),
           stats: {
             total: 0,
             dueToday: 0,
@@ -465,11 +484,16 @@ export async function getMyWorkTasks(req, res, next) {
       filter.priority = req.query.priority;
     }
 
-    const tasks = await EventTask.find(filter)
-      .populate('eventId', 'title startDate endDate status clubId')
-      .populate('clubId', 'name code avatarUrl')
-      .populate('prerequisiteTaskIds', 'title status')
-      .sort({ dueDate: 1, priority: -1 });
+    const [tasks, allMatchingMeta] = await Promise.all([
+      EventTask.find(filter)
+        .populate('eventId', 'title startDate endDate status clubId')
+        .populate('clubId', 'name code avatarUrl')
+        .populate('prerequisiteTaskIds', 'title status')
+        .sort({ dueDate: 1, priority: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      EventTask.find(filter).select('status dueDate').lean(),
+    ]);
 
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -481,7 +505,7 @@ export async function getMyWorkTasks(req, res, next) {
     let blocked = 0;
     let completed = 0;
 
-    tasks.forEach((t) => {
+    allMatchingMeta.forEach((t) => {
       if (t.status === 'DONE') {
         completed++;
       } else if (t.status === 'BLOCKED') {
@@ -504,8 +528,9 @@ export async function getMyWorkTasks(req, res, next) {
       success: true,
       data: {
         tasks,
+        pagination: buildPaginationMeta({ page, limit, total: allMatchingMeta.length }),
         stats: {
-          total: tasks.length,
+          total: allMatchingMeta.length,
           dueToday,
           upcoming,
           overdue,

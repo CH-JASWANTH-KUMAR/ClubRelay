@@ -8,6 +8,7 @@ import {
   AuditLog,
 } from '../models/index.js';
 import { resolveClubAccess, resolveClubActiveTerm } from '../services/rbacService.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 const createEventSchema = z
   .object({
@@ -55,6 +56,7 @@ const retrospectiveSchema = z
 
 export async function listClubEvents(req, res, next) {
   try {
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
     const filter = {
       clubId: req.club._id,
     };
@@ -63,14 +65,22 @@ export async function listClubEvents(req, res, next) {
       filter.status = req.query.status;
     }
 
-    const events = await Event.find(filter)
-      .populate('leadOrganizerId', 'fullName email avatarUrl')
-      .populate('academicTermId', 'name')
-      .sort({ startDate: -1 });
+    const [events, total] = await Promise.all([
+      Event.find(filter)
+        .populate('leadOrganizerId', 'fullName email avatarUrl')
+        .populate('academicTermId', 'name')
+        .sort({ startDate: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      Event.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { events },
+      data: {
+        events,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -387,12 +397,14 @@ export async function submitProposal(req, res, next) {
       });
     }
 
-    event.status = 'PROPOSED';
-    await event.save();
-
     // Find faculty coordinator
     const facultyId = event.clubId.facultyCoordinatorId;
     const clubCampusId = event.clubId.campusId || null;
+
+    const notes =
+      typeof req.body?.submissionNotes === 'string' && req.body.submissionNotes.trim()
+        ? req.body.submissionNotes.trim()
+        : 'Event submitted for formal faculty review.';
 
     const approval = await Approval.create({
       campusId: clubCampusId,
@@ -400,9 +412,12 @@ export async function submitProposal(req, res, next) {
       eventId: event._id,
       reviewerId: facultyId || null,
       decision: 'PENDING',
-      comments: req.body.submissionNotes || 'Event submitted for formal faculty review.',
+      comments: notes,
       revisionNumber: 1,
     });
+
+    event.status = 'PROPOSED';
+    await event.save();
 
     if (facultyId) {
       await Notification.create({

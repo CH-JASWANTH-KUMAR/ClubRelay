@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -16,6 +17,9 @@ import {
   List as ListIcon,
   CalendarDays,
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 
 const STATUS_COLUMNS = [
@@ -35,6 +39,8 @@ export function MyWork() {
   }
 
   const [tasks, setTasks] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [stats, setStats] = useState({
     total: 0,
     dueToday: 0,
@@ -44,6 +50,7 @@ export function MyWork() {
     completed: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
 
   // Filters & Views
   const [activeView, setActiveView] = useState('kanban'); // 'kanban' | 'list' | 'calendar'
@@ -68,51 +75,54 @@ export function MyWork() {
     [activeView, selectedClubId, selectedPriority, selectedStatus, tasks.length]
   );
 
-  const fetchMyWork = async () => {
-    try {
-      setLoading(true);
-      const params = new URLSearchParams();
-      if (selectedClubId !== 'ALL') params.set('clubId', selectedClubId);
-      if (selectedPriority !== 'ALL') params.set('priority', selectedPriority);
-      if (selectedStatus !== 'ALL') params.set('status', selectedStatus);
+  const fetchMyWork = useCallback(
+    async (signal) => {
+      try {
+        setLoading(true);
+        setErrorMessage('');
+        const params = new URLSearchParams();
+        params.set('page', String(page));
+        params.set('limit', '50');
+        if (selectedClubId !== 'ALL') params.set('clubId', selectedClubId);
+        if (selectedPriority !== 'ALL') params.set('priority', selectedPriority);
+        if (selectedStatus !== 'ALL') params.set('status', selectedStatus);
 
-      const qs = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`/api/v1/tasks/my-work${qs}`);
-      if (res.ok) {
-        const json = await res.json();
-        setTasks(json.data?.tasks || []);
-        if (json.data?.stats) {
+        const qs = params.toString() ? `?${params.toString()}` : '';
+        const json = await apiClient.get(`/api/v1/tasks/my-work${qs}`, { signal });
+        setTasks(Array.isArray(json?.data?.tasks) ? json.data.tasks : []);
+        setPagination(json?.data?.pagination || null);
+        if (json?.data?.stats) {
           setStats(json.data.stats);
         }
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        const msg = getApiErrorMessage(err, 'Failed to load personal tasks');
+        setErrorMessage(msg);
+        addToast(msg, 'error');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error(err);
-      addToast('Failed to load personal tasks', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [selectedClubId, selectedPriority, selectedStatus, page, addToast]
+  );
 
   useEffect(() => {
-    fetchMyWork();
-  }, [selectedClubId, selectedPriority, selectedStatus]);
+    const controller = new AbortController();
+    fetchMyWork(controller.signal);
+    return () => controller.abort();
+  }, [fetchMyWork]);
 
   const handleUpdateTaskStatus = async (taskId, newStatus) => {
+    if (updatingStatus) return;
     try {
       setUpdatingStatus(true);
-      const res = await fetch(`/api/v1/tasks/${taskId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to update task');
+      await apiClient.put(`/api/v1/tasks/${taskId}`, { status: newStatus });
 
       addToast('Task status updated successfully', 'success');
       setSelectedTask((prev) => (prev ? { ...prev, status: newStatus } : null));
-      fetchMyWork();
+      await fetchMyWork();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to update task'), 'error');
     } finally {
       setUpdatingStatus(false);
     }
@@ -209,11 +219,14 @@ export function MyWork() {
             <span className="font-medium">Club:</span>
             <select
               value={selectedClubId}
-              onChange={(e) => setSelectedClubId(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSelectedClubId(e.target.value);
+              }}
               className="text-xs rounded border border-border bg-subtle px-2.5 py-1 text-charcoal-800 focus:outline-none focus:border-forest-700"
             >
               <option value="ALL">All Authorized Clubs</option>
-              {memberships.map((m) => (
+              {(memberships || []).map((m) => (
                 <option key={m.clubId?._id} value={m.clubId?._id}>
                   {m.clubId?.name} ({m.clubId?.code})
                 </option>
@@ -225,7 +238,10 @@ export function MyWork() {
             <span className="font-medium">Priority:</span>
             <select
               value={selectedPriority}
-              onChange={(e) => setSelectedPriority(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSelectedPriority(e.target.value);
+              }}
               className="text-xs rounded border border-border bg-subtle px-2.5 py-1 text-charcoal-800 focus:outline-none focus:border-forest-700"
             >
               <option value="ALL">All Priorities</option>
@@ -240,7 +256,10 @@ export function MyWork() {
             <span className="font-medium">Status:</span>
             <select
               value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSelectedStatus(e.target.value);
+              }}
               className="text-xs rounded border border-border bg-subtle px-2.5 py-1 text-charcoal-800 focus:outline-none focus:border-forest-700"
             >
               <option value="ALL">All Statuses</option>
@@ -262,6 +281,14 @@ export function MyWork() {
       {loading ? (
         <Card className="text-center py-12 text-xs text-charcoal-500 font-medium">
           Loading assigned tasks…
+        </Card>
+      ) : errorMessage ? (
+        <Card role="alert" className="text-center py-10 space-y-3">
+          <AlertTriangle className="w-8 h-8 text-red-500 mx-auto" />
+          <p className="text-xs text-charcoal-700 font-medium">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={() => fetchMyWork()}>
+            Retry
+          </Button>
         </Card>
       ) : filteredTasks.length === 0 ? (
         <Card className="text-center py-12">
@@ -401,13 +428,15 @@ export function MyWork() {
                             ? 'approved'
                             : t.status === 'BLOCKED'
                             ? 'urgent'
+                            : t.status === 'REVIEW'
+                            ? 'proposed'
                             : t.status === 'IN_PROGRESS'
                             ? 'inProgress'
                             : 'default'
                         }
                         size="sm"
                       >
-                        {t.status.replace('_', ' ')}
+                        {(t.status || 'TODO').replace('_', ' ')}
                       </Badge>
                     </td>
                   </tr>
@@ -475,6 +504,34 @@ export function MyWork() {
               ))}
           </div>
         </Card>
+      )}
+
+      {pagination && pagination.totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-charcoal-600 pt-2">
+          <span>
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasPrevPage}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Previous
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasNextPage}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
       )}
 
       {/* Task Details & Status Update Modal */}

@@ -1,13 +1,15 @@
 import { Event, Club, Membership, ClubMembership, Handover, Contact, KnowledgeItem } from '../models/index.js';
 import { resolveClubActiveTerm } from '../services/rbacService.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 export async function getAnnualReport(req, res, next) {
   try {
     const clubId = req.club._id;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50 });
 
     const club = await Club.findById(clubId)
       .populate('facultyCoordinatorId', 'fullName email department')
-      .populate('activeTermId', 'name');
+      .populate('activeTermId', 'name startDate endDate isCurrent');
 
     if (!club) {
       return res.status(404).json({
@@ -16,14 +18,14 @@ export async function getAnnualReport(req, res, next) {
       });
     }
 
-    const [events, legacyMembers, customMembers, contacts, knowledgeCount, handovers, activeTerm] =
+    const [allEvents, legacyMembers, customMembers, contacts, knowledgeCount, handovers, activeTerm] =
       await Promise.all([
-        Event.find({ clubId }).sort({ startDate: 1 }),
+        Event.find({ clubId }).sort({ startDate: 1, _id: 1 }),
         Membership.find({ clubId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
         ClubMembership.find({ clubId, status: 'ACTIVE' }).populate('userId', 'fullName email'),
         Contact.find({ clubId }),
         KnowledgeItem.countDocuments({ clubId, isArchived: false }),
-        Handover.find({ clubId }).sort({ createdAt: -1 }),
+        Handover.find({ clubId }).sort({ createdAt: -1, _id: -1 }),
         resolveClubActiveTerm(club),
       ]);
 
@@ -39,21 +41,33 @@ export async function getAnnualReport(req, res, next) {
     }
     const members = Array.from(memberByUser.values());
 
-    // Compute metrics
-    const completedEvents = events.filter((e) => e.status === 'COMPLETED');
+    // Compute metrics over the full club dataset, then paginate the events register slice
+    const completedEvents = allEvents.filter((e) => e.status === 'COMPLETED');
     const totalAttendees = completedEvents.reduce((acc, curr) => acc + (curr.actualAttendance || 0), 0);
-    const totalAllocatedBudget = events.reduce((acc, curr) => acc + (curr.estimatedBudget || 0), 0);
+    const totalAllocatedBudget = allEvents.reduce((acc, curr) => acc + (curr.estimatedBudget || 0), 0);
     const totalActualBudget = completedEvents.reduce((acc, curr) => acc + (curr.actualBudget || 0), 0);
 
+    const events = allEvents.slice(skip, skip + limit);
+    const pagination = buildPaginationMeta({ page, limit, total: allEvents.length });
+
     const latestHandover = handovers[0] || null;
+    const resolvedTerm = activeTerm || (club.activeTermId?.name ? club.activeTermId : null);
 
     return res.json({
       success: true,
       data: {
         club,
-        academicYear: activeTerm?.name || club.activeTermId?.name || '2025-2026',
+        academicYear: resolvedTerm?.name || null,
+        academicTerm: resolvedTerm
+          ? {
+              _id: resolvedTerm._id,
+              name: resolvedTerm.name,
+              startDate: resolvedTerm.startDate || null,
+              endDate: resolvedTerm.endDate || null,
+            }
+          : null,
         summary: {
-          totalEventsPlanned: events.length,
+          totalEventsPlanned: allEvents.length,
           eventsCompleted: completedEvents.length,
           totalAttendeesReached: totalAttendees,
           totalAllocatedBudget,
@@ -65,6 +79,7 @@ export async function getAnnualReport(req, res, next) {
           handoverStatus: latestHandover ? latestHandover.status : 'NOT_INITIATED',
         },
         events,
+        pagination,
         members,
         contacts,
         latestHandover,

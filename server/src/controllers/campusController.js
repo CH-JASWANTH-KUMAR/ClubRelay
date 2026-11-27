@@ -127,7 +127,7 @@ export async function getCampusStats(req, res, next) {
       ? { campusId, status: 'ACTIVE' }
       : { campusId, status: 'ACTIVE', visibility: 'PUBLIC_CAMPUS' };
 
-    const [activeClubsCount, totalEvents, pendingApprovalsCount, activeHandoversCount, clubs] =
+    const [activeClubsCount, totalEvents, pendingApprovalsCount, activeHandoversCount, clubs, currentTerm] =
       await Promise.all([
         Club.countDocuments({ campusId, status: 'ACTIVE' }),
         Event.countDocuments({ campusId }),
@@ -137,11 +137,16 @@ export async function getCampusStats(req, res, next) {
           .select('-joinCode -joinCodeHash -defaultMemberPermissions')
           .populate('facultyCoordinatorId', facultyFields)
           .sort({ name: 1 }),
+        AcademicTerm.findOne({ campusId, clubId: null, isCurrent: true })
+          .select('_id name startDate endDate isCurrent')
+          .sort({ startDate: -1 })
+          .lean(),
       ]);
 
     return res.json({
       success: true,
       data: {
+        currentTerm: currentTerm || null,
         stats: {
           activeClubsCount,
           totalEvents,

@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useContext } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { AuthContext } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -22,6 +24,9 @@ import {
   Sparkles,
   ClipboardList,
   Compass,
+  AlertTriangle,
+  RotateCcw,
+  Lock,
 } from 'lucide-react';
 
 const LIFECYCLE_STAGES = [
@@ -44,20 +49,39 @@ const TABS = [
   { key: 'retrospective', label: 'Retrospective', icon: Sparkles },
 ];
 
+function formatDateSafe(value, fallback = 'Date TBD') {
+  if (!value) return fallback;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? fallback : parsed.toLocaleString();
+}
+
+function formatShortDateSafe(value, fallback = 'Recent') {
+  if (!value) return fallback;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? fallback : parsed.toLocaleDateString();
+}
+
 export function EventDetail() {
-  const { eventId } = useParams();
+  const { clubId, eventId } = useParams();
+  const auth = useContext(AuthContext);
   const { addToast } = useToast();
 
   const [eventData, setEventData] = useState(null);
   const [tasks, setTasks] = useState([]);
   const [approvals, setApprovals] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
 
-  // Modals
+  // Modals & action loading locks
   const [showTaskModal, setShowTaskModal] = useState(false);
   const [showRetroModal, setShowRetroModal] = useState(false);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [submittingProposal, setSubmittingProposal] = useState(false);
+  const [transitioningStatus, setTransitioningStatus] = useState(false);
+  const [savingTask, setSavingTask] = useState(false);
+  const [savingRetro, setSavingRetro] = useState(false);
+  const [togglingTaskId, setTogglingTaskId] = useState(null);
 
   const [taskForm, setTaskForm] = useState({
     title: '',
@@ -90,65 +114,129 @@ export function EventDetail() {
     [activeTab, eventData?._id]
   );
 
-  const fetchEventData = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch(`/api/v1/events/${eventId}`);
-      if (res.ok) {
-        const json = await res.json();
-        setEventData(json.data.event);
-        setTasks(json.data.tasks || []);
-        setApprovals(json.data.approvals || []);
+  const fetchEventData = useCallback(
+    async (signal) => {
+      if (!eventId) {
+        setLoadError({ status: 404, message: 'No event identifier was specified.' });
+        setLoading(false);
+        return;
+      }
+      try {
+        setLoading(true);
+        setLoadError(null);
+        const json = await apiClient.get(`/api/v1/events/${eventId}`, { signal });
+        const loadedEvent = json?.data?.event || null;
+        if (!loadedEvent) {
+          setEventData(null);
+          setTasks([]);
+          setApprovals([]);
+          setLoadError({ status: 404, message: 'Event details were missing from the server response.' });
+          return;
+        }
+        setEventData(loadedEvent);
+        setTasks(Array.isArray(json?.data?.tasks) ? json.data.tasks : []);
+        setApprovals(Array.isArray(json?.data?.approvals) ? json.data.approvals : []);
         setRetroForm({
           actualAttendance:
-            json.data.event.actualAttendance || json.data.event.expectedAttendance || 0,
+            loadedEvent.actualAttendance ?? loadedEvent.expectedAttendance ?? 0,
           actualBudget:
-            json.data.event.actualBudget || json.data.event.estimatedBudget || 0,
-          summary: json.data.event.retrospective?.summary || '',
-          whatWentWell: json.data.event.retrospective?.whatWentWell || '',
-          whatCouldImprove: json.data.event.retrospective?.whatCouldImprove || '',
-          sponsorSatisfaction: json.data.event.retrospective?.sponsorSatisfaction || '',
+            loadedEvent.actualBudget ?? loadedEvent.estimatedBudget ?? 0,
+          summary: loadedEvent.retrospective?.summary || '',
+          whatWentWell: loadedEvent.retrospective?.whatWentWell || '',
+          whatCouldImprove: loadedEvent.retrospective?.whatCouldImprove || '',
+          sponsorSatisfaction: loadedEvent.retrospective?.sponsorSatisfaction || '',
         });
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        setEventData(null);
+        setTasks([]);
+        setApprovals([]);
+        setLoadError({
+          status: err?.status || 0,
+          code: err?.code || 'REQUEST_ERROR',
+          message: getApiErrorMessage(err, 'Unable to load event workspace.'),
+        });
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [eventId]
+  );
 
   useEffect(() => {
-    if (eventId) fetchEventData();
-  }, [eventId]);
+    const controller = new AbortController();
+    fetchEventData(controller.signal);
+    return () => controller.abort();
+  }, [fetchEventData]);
+
+  const effectiveClubId = eventData?.clubId?._id || eventData?.clubId || clubId;
+  const currentUserId = auth?.user?._id;
+  const leadId = eventData?.leadOrganizerId?._id || eventData?.leadOrganizerId;
+  const isLeadOrganizer = Boolean(currentUserId && leadId && currentUserId === leadId);
+
+  const canSubmitProposal =
+    !auth?.user ||
+    isLeadOrganizer ||
+    Boolean(auth.hasClubCapability?.('events.submit_for_approval', effectiveClubId)) ||
+    Boolean(auth.hasClubCapability?.('events.edit', effectiveClubId));
+
+  const canEditEvent =
+    !auth?.user ||
+    isLeadOrganizer ||
+    Boolean(auth.hasClubCapability?.('events.edit', effectiveClubId));
+
+  const canCreateTasks =
+    !auth?.user ||
+    isLeadOrganizer ||
+    Boolean(auth.hasClubCapability?.('tasks.manage', effectiveClubId)) ||
+    Boolean(auth.hasClubCapability?.('projects.assign_tasks', effectiveClubId));
+
+  const canToggleTaskStatus = (task) => {
+    if (!auth?.user) return true;
+    if (
+      auth.hasClubCapability?.('tasks.manage', effectiveClubId) ||
+      auth.hasClubCapability?.('projects.edit', effectiveClubId)
+    ) {
+      return true;
+    }
+    const assigneeId = task?.assigneeId?._id || task?.assigneeId;
+    return Boolean(
+      currentUserId &&
+        assigneeId &&
+        currentUserId === assigneeId &&
+        auth.hasClubCapability?.('tasks.update_own', effectiveClubId)
+    );
+  };
 
   const handleTransitionState = async (newStatus) => {
+    if (transitioningStatus) return;
     try {
-      const res = await fetch(`/api/v1/events/${eventId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Status transition failed');
-
+      setTransitioningStatus(true);
+      const json = await apiClient.put(`/api/v1/events/${eventId}`, { status: newStatus });
       addToast(`Lifecycle updated to ${newStatus}`, 'success');
-      setEventData(json.data.event);
+      if (json?.data?.event) {
+        setEventData(json.data.event);
+      } else {
+        await fetchEventData();
+      }
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Status transition failed'), 'error');
+    } finally {
+      setTransitioningStatus(false);
     }
   };
 
   const handleAddTask = async (e) => {
     e.preventDefault();
+    if (savingTask) return;
     try {
-      const res = await fetch(`/api/v1/events/${eventId}/tasks`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(taskForm),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to create task');
-
+      setSavingTask(true);
+      const payload = {
+        ...taskForm,
+        assigneeId: taskForm.assigneeId || null,
+        dueDate: taskForm.dueDate || undefined,
+      };
+      await apiClient.post(`/api/v1/events/${eventId}/tasks`, payload);
       addToast('Task added successfully', 'success');
       setShowTaskModal(false);
       setTaskForm({
@@ -158,65 +246,60 @@ export function EventDetail() {
         dueDate: '',
         assigneeId: '',
       });
-      fetchEventData();
+      await fetchEventData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to create task'), 'error');
+    } finally {
+      setSavingTask(false);
     }
   };
 
   const handleToggleTaskStatus = async (task) => {
+    if (togglingTaskId === task._id) return;
     try {
+      setTogglingTaskId(task._id);
       const newStatus = task.status === 'DONE' ? 'TODO' : 'DONE';
-      const res = await fetch(`/api/v1/tasks/${task._id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) {
-        setTasks((prev) =>
-          prev.map((t) => (t._id === task._id ? { ...t, status: newStatus } : t))
-        );
-      }
+      await apiClient.put(`/api/v1/tasks/${task._id}`, { status: newStatus });
+      setTasks((prev) =>
+        prev.map((t) => (t._id === task._id ? { ...t, status: newStatus } : t))
+      );
     } catch (err) {
-      console.error(err);
+      addToast(getApiErrorMessage(err, 'Failed to update task status'), 'error');
+    } finally {
+      setTogglingTaskId(null);
     }
   };
 
   const handleSubmitProposal = async (e) => {
     e.preventDefault();
+    if (submittingProposal) return;
     try {
-      const res = await fetch(`/api/v1/events/${eventId}/submit-proposal`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ submissionNotes }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Submission failed');
-
+      setSubmittingProposal(true);
+      await apiClient.post(`/api/v1/events/${eventId}/submit`, { submissionNotes });
       addToast('Event proposal submitted to faculty coordinator!', 'success');
       setShowSubmitModal(false);
-      fetchEventData();
+      setSubmissionNotes('');
+      await fetchEventData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Submission failed'), 'error');
+    } finally {
+      setSubmittingProposal(false);
     }
   };
 
   const handleSaveRetro = async (e) => {
     e.preventDefault();
+    if (savingRetro) return;
     try {
-      const res = await fetch(`/api/v1/events/${eventId}/retrospective`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(retroForm),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Retrospective save failed');
-
+      setSavingRetro(true);
+      await apiClient.post(`/api/v1/events/${eventId}/retrospective`, retroForm);
       addToast('Retrospective recorded and event finalized!', 'success');
       setShowRetroModal(false);
-      fetchEventData();
+      await fetchEventData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Retrospective save failed'), 'error');
+    } finally {
+      setSavingRetro(false);
     }
   };
 
@@ -228,37 +311,112 @@ export function EventDetail() {
     );
   }
 
-  const currentStageIndex = LIFECYCLE_STAGES.indexOf(eventData.status);
+  if (loadError && !eventData) {
+    const eventsPath = clubId ? `/clubs/${clubId}/events` : '/my-work';
+    const isAuthError = loadError.status === 401;
+    const isForbidden = loadError.status === 403;
+    const isNotFound = loadError.status === 404;
+
+    return (
+      <Card role="alert" className="max-w-lg mx-auto my-8 p-6 text-center space-y-4">
+        <div className="w-11 h-11 rounded-full bg-subtle border border-border flex items-center justify-center mx-auto text-charcoal-700">
+          {isForbidden || isAuthError ? (
+            <Lock className="w-5 h-5 text-amberGold-700" />
+          ) : (
+            <AlertTriangle className="w-5 h-5 text-red-600" />
+          )}
+        </div>
+        <div className="space-y-1.5">
+          <h3 className="font-heading text-base font-bold text-ink">
+            {isAuthError
+              ? 'Session Required'
+              : isForbidden
+              ? 'Access Restricted'
+              : isNotFound
+              ? 'Event Not Found'
+              : 'Unable to Load Event'}
+          </h3>
+          <p className="text-xs text-mutedSlate leading-relaxed">{loadError.message}</p>
+        </div>
+        <div className="flex items-center justify-center gap-2 pt-1">
+          {isAuthError ? (
+            <Link to="/login">
+              <Button size="sm">Sign In</Button>
+            </Link>
+          ) : (
+            <>
+              <Button size="sm" onClick={() => fetchEventData()}>
+                <RotateCcw className="w-3.5 h-3.5" /> Try Again
+              </Button>
+              <Link to={eventsPath}>
+                <Button size="sm" variant="outline">
+                  Back to Events
+                </Button>
+              </Link>
+            </>
+          )}
+        </div>
+      </Card>
+    );
+  }
+
+  if (!eventData) {
+    return (
+      <Card className="max-w-lg mx-auto my-8 p-6 text-center space-y-3">
+        <h3 className="font-heading text-base font-bold text-ink">Event Not Found</h3>
+        <p className="text-xs text-mutedSlate">This event record is unavailable or has been removed.</p>
+        <Link to={clubId ? `/clubs/${clubId}/events` : '/my-work'}>
+          <Button size="sm" variant="outline">
+            Return to Events
+          </Button>
+        </Link>
+      </Card>
+    );
+  }
+
+  const normalizedStatus = eventData.status || 'DRAFT';
+  const foundStageIndex = LIFECYCLE_STAGES.indexOf(normalizedStatus);
+  const currentStageIndex = foundStageIndex >= 0 ? foundStageIndex : 0;
 
   return (
     <div ref={containerRef} className="space-y-6">
       <PageHeader
-        title={eventData.title}
-        subtitle={`${eventData.eventType} · Organized by ${eventData.clubId?.name}`}
-        badge={<Badge variant="default">{eventData.status}</Badge>}
+        title={eventData.title || 'Untitled Event'}
+        subtitle={`${eventData.eventType || 'OTHER'} · Organized by ${
+          eventData.clubId?.name || 'Organization'
+        }`}
+        badge={<Badge variant="default">{normalizedStatus}</Badge>}
         actions={
           <div className="flex items-center gap-2">
-            {eventData.status === 'DRAFT' && (
+            {normalizedStatus === 'DRAFT' && canSubmitProposal && (
               <Button size="sm" onClick={() => setShowSubmitModal(true)}>
                 <Send className="w-3.5 h-3.5" /> Submit Proposal
               </Button>
             )}
-            {eventData.status === 'APPROVED' && (
-              <Button size="sm" onClick={() => handleTransitionState('PLANNING')}>
-                Begin Planning
+            {normalizedStatus === 'APPROVED' && canEditEvent && (
+              <Button
+                size="sm"
+                disabled={transitioningStatus}
+                onClick={() => handleTransitionState('PLANNING')}
+              >
+                {transitioningStatus ? 'Updating…' : 'Begin Planning'}
               </Button>
             )}
-            {eventData.status === 'PLANNING' && (
-              <Button size="sm" onClick={() => handleTransitionState('IN_PROGRESS')}>
-                Mark In Progress
+            {normalizedStatus === 'PLANNING' && canEditEvent && (
+              <Button
+                size="sm"
+                disabled={transitioningStatus}
+                onClick={() => handleTransitionState('IN_PROGRESS')}
+              >
+                {transitioningStatus ? 'Updating…' : 'Mark In Progress'}
               </Button>
             )}
-            {eventData.status === 'IN_PROGRESS' && (
+            {normalizedStatus === 'IN_PROGRESS' && canEditEvent && (
               <Button size="sm" onClick={() => setShowRetroModal(true)}>
                 Complete Event
               </Button>
             )}
-            {eventData.status === 'COMPLETED' && (
+            {normalizedStatus === 'COMPLETED' && canEditEvent && (
               <Button size="sm" variant="outline" onClick={() => setShowRetroModal(true)}>
                 Edit Post-Mortem
               </Button>
@@ -272,7 +430,7 @@ export function EventDetail() {
         <div className="flex items-center justify-between mb-2">
           <span className="text-xs font-semibold text-charcoal-700">Event Lifecycle Progression</span>
           <span className="text-[11px] text-charcoal-400 font-medium">
-            Stage {currentStageIndex + 1} of 7
+            Stage {currentStageIndex + 1} of {LIFECYCLE_STAGES.length}
           </span>
         </div>
         <div className="flex items-center justify-between relative overflow-x-auto gap-2">
@@ -315,6 +473,7 @@ export function EventDetail() {
           return (
             <button
               key={tab.key}
+              type="button"
               onClick={() => setActiveTab(tab.key)}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-t-lg transition-colors whitespace-nowrap border-b-2 ${
                 isActive
@@ -354,19 +513,19 @@ export function EventDetail() {
                 <div className="p-3 rounded bg-subtle">
                   <span className="text-[11px] text-charcoal-500 block">Category</span>
                   <span className="font-bold text-charcoal-900 text-xs mt-0.5 block">
-                    {eventData.eventType}
+                    {eventData.eventType || 'OTHER'}
                   </span>
                 </div>
                 <div className="p-3 rounded bg-subtle">
                   <span className="text-[11px] text-charcoal-500 block">Expected Size</span>
                   <span className="font-bold text-charcoal-900 text-xs mt-0.5 block">
-                    {eventData.expectedAttendance} Students
+                    {eventData.expectedAttendance ?? 0} Students
                   </span>
                 </div>
                 <div className="p-3 rounded bg-subtle">
                   <span className="text-[11px] text-charcoal-500 block">Budget Target</span>
                   <span className="font-bold text-charcoal-900 text-xs mt-0.5 block">
-                    ${eventData.estimatedBudget}
+                    ${eventData.estimatedBudget ?? 0}
                   </span>
                 </div>
                 <div className="p-3 rounded bg-subtle">
@@ -386,7 +545,7 @@ export function EventDetail() {
                     <Calendar className="w-3.5 h-3.5 text-forest-700" /> Start Date
                   </span>
                   <span className="font-semibold text-charcoal-900">
-                    {new Date(eventData.startDate).toLocaleString()}
+                    {formatDateSafe(eventData.startDate)}
                   </span>
                 </div>
 
@@ -395,7 +554,7 @@ export function EventDetail() {
                     <Clock className="w-3.5 h-3.5 text-charcoal-400" /> End Date
                   </span>
                   <span className="font-semibold text-charcoal-900">
-                    {eventData.endDate ? new Date(eventData.endDate).toLocaleString() : 'Single Day'}
+                    {eventData.endDate ? formatDateSafe(eventData.endDate, 'Single Day') : 'Single Day'}
                   </span>
                 </div>
 
@@ -419,9 +578,11 @@ export function EventDetail() {
               title={`Execution Tasks (${tasks.length})`}
               subtitle="Delegate committee tasks, manage priorities, and track readiness"
               action={
-                <Button size="sm" onClick={() => setShowTaskModal(true)}>
-                  <Plus className="w-3.5 h-3.5" /> Add Task
-                </Button>
+                canCreateTasks && (
+                  <Button size="sm" onClick={() => setShowTaskModal(true)}>
+                    <Plus className="w-3.5 h-3.5" /> Add Task
+                  </Button>
+                )
               }
             />
 
@@ -431,55 +592,59 @@ export function EventDetail() {
               </div>
             ) : (
               <div className="space-y-2.5">
-                {tasks.map((task) => (
-                  <div
-                    key={task._id}
-                    className="p-3 rounded-lg border border-border bg-surface hover:bg-subtle/50 transition-colors flex items-center justify-between gap-4 text-xs"
-                  >
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        checked={task.status === 'DONE'}
-                        onChange={() => handleToggleTaskStatus(task)}
-                        className="w-4 h-4 rounded border-border text-forest-700 focus:ring-forest-700 cursor-pointer"
-                      />
-                      <div>
-                        <span
-                          className={`font-semibold block ${
-                            task.status === 'DONE'
-                              ? 'line-through text-charcoal-400'
-                              : 'text-charcoal-900'
-                          }`}
-                        >
-                          {task.title}
-                        </span>
-                        {task.description && (
-                          <span className="text-[11px] text-charcoal-500 block">
-                            {task.description}
+                {tasks.map((task) => {
+                  const toggleAllowed = canToggleTaskStatus(task);
+                  return (
+                    <div
+                      key={task._id}
+                      className="p-3 rounded-lg border border-border bg-surface hover:bg-subtle/50 transition-colors flex items-center justify-between gap-4 text-xs"
+                    >
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={task.status === 'DONE'}
+                          disabled={!toggleAllowed || togglingTaskId === task._id}
+                          onChange={() => handleToggleTaskStatus(task)}
+                          className="w-4 h-4 rounded border-border text-forest-700 focus:ring-forest-700 cursor-pointer disabled:opacity-50"
+                        />
+                        <div>
+                          <span
+                            className={`font-semibold block ${
+                              task.status === 'DONE'
+                                ? 'line-through text-charcoal-400'
+                                : 'text-charcoal-900'
+                            }`}
+                          >
+                            {task.title || 'Untitled Task'}
                           </span>
-                        )}
+                          {task.description && (
+                            <span className="text-[11px] text-charcoal-500 block">
+                              {task.description}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <Badge
+                          variant={
+                            task.priority === 'URGENT'
+                              ? 'urgent'
+                              : task.priority === 'HIGH'
+                              ? 'high'
+                              : 'medium'
+                          }
+                          size="sm"
+                        >
+                          {task.priority || 'MEDIUM'}
+                        </Badge>
+                        <Badge variant={task.status === 'DONE' ? 'approved' : 'default'} size="sm">
+                          {task.status || 'TODO'}
+                        </Badge>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <Badge
-                        variant={
-                          task.priority === 'URGENT'
-                            ? 'urgent'
-                            : task.priority === 'HIGH'
-                            ? 'high'
-                            : 'medium'
-                        }
-                        size="sm"
-                      >
-                        {task.priority}
-                      </Badge>
-                      <Badge variant={task.status === 'DONE' ? 'approved' : 'default'} size="sm">
-                        {task.status}
-                      </Badge>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -564,34 +729,50 @@ export function EventDetail() {
                 <span className="font-bold text-ink block">Facility Space</span>
                 <span className="text-mutedSlate block">{eventData.venueName || 'Venue TBD'}</span>
                 <Badge
-                  variant={eventData.venueName ? (eventData.status === 'APPROVED' || eventData.status === 'COMPLETED' ? 'approved' : 'planning') : 'default'}
+                  variant={
+                    eventData.venueName
+                      ? normalizedStatus === 'APPROVED' || normalizedStatus === 'COMPLETED'
+                        ? 'approved'
+                        : 'planning'
+                      : 'default'
+                  }
                   size="sm"
                 >
-                  {eventData.venueName ? (eventData.status === 'APPROVED' || eventData.status === 'COMPLETED' ? 'Hold Verified' : 'Hold Requested') : 'Unassigned'}
+                  {eventData.venueName
+                    ? normalizedStatus === 'APPROVED' || normalizedStatus === 'COMPLETED'
+                      ? 'Hold Verified'
+                      : 'Hold Requested'
+                    : 'Unassigned'}
                 </Badge>
               </div>
 
               <div className="p-3.5 rounded-xl border border-border bg-surface space-y-1.5">
                 <span className="font-bold text-ink block">Audio-Visual Logistics</span>
                 <span className="text-mutedSlate block">
-                  {eventData.status === 'DRAFT' || eventData.status === 'PROPOSED'
+                  {normalizedStatus === 'DRAFT' || normalizedStatus === 'PROPOSED'
                     ? 'Configured during Planning stage'
                     : 'Standard campus AV equipment requested'}
                 </span>
-                <Badge variant={eventData.status === 'DRAFT' || eventData.status === 'PROPOSED' ? 'default' : 'planning'} size="sm">
-                  {eventData.status === 'DRAFT' || eventData.status === 'PROPOSED' ? 'Pending Stage' : 'Scheduled'}
+                <Badge
+                  variant={normalizedStatus === 'DRAFT' || normalizedStatus === 'PROPOSED' ? 'default' : 'planning'}
+                  size="sm"
+                >
+                  {normalizedStatus === 'DRAFT' || normalizedStatus === 'PROPOSED' ? 'Pending Stage' : 'Scheduled'}
                 </Badge>
               </div>
 
               <div className="p-3.5 rounded-xl border border-border bg-surface space-y-1.5">
                 <span className="font-bold text-ink block">Security & Campus Access</span>
                 <span className="text-mutedSlate block">
-                  {eventData.status === 'APPROVED' || eventData.status === 'COMPLETED'
+                  {normalizedStatus === 'APPROVED' || normalizedStatus === 'COMPLETED'
                     ? 'Security dispatch notified'
                     : 'Notified upon proposal approval'}
                 </span>
-                <Badge variant={eventData.status === 'APPROVED' || eventData.status === 'COMPLETED' ? 'approved' : 'default'} size="sm">
-                  {eventData.status === 'APPROVED' || eventData.status === 'COMPLETED' ? 'Permit Active' : 'Hold'}
+                <Badge
+                  variant={normalizedStatus === 'APPROVED' || normalizedStatus === 'COMPLETED' ? 'approved' : 'default'}
+                  size="sm"
+                >
+                  {normalizedStatus === 'APPROVED' || normalizedStatus === 'COMPLETED' ? 'Permit Active' : 'Hold'}
                 </Badge>
               </div>
             </div>
@@ -627,11 +808,11 @@ export function EventDetail() {
                             variant={app.decision === 'APPROVED' ? 'approved' : 'proposed'}
                             size="sm"
                           >
-                            {app.decision}
+                            {app.decision || 'PENDING'}
                           </Badge>
                         </div>
                         <span className="text-[11px] text-charcoal-400">
-                          {new Date(app.createdAt).toLocaleDateString()}
+                          {formatShortDateSafe(app.createdAt)}
                         </span>
                       </div>
 
@@ -655,9 +836,11 @@ export function EventDetail() {
               title="Post-Event Retrospective & Historical Continuity"
               subtitle="Lessons learned and institutional memory preserved for future student leadership"
               action={
-                <Button size="sm" variant="outline" onClick={() => setShowRetroModal(true)}>
-                  Edit Post-Mortem
-                </Button>
+                canEditEvent && (
+                  <Button size="sm" variant="outline" onClick={() => setShowRetroModal(true)}>
+                    Edit Post-Mortem
+                  </Button>
+                )
               }
             />
 
@@ -702,9 +885,11 @@ export function EventDetail() {
             ) : (
               <div className="text-center py-10 text-xs text-charcoal-400 space-y-2">
                 <p>No retrospective logged yet. Complete the event and record post-mortem notes.</p>
-                <Button size="sm" onClick={() => setShowRetroModal(true)}>
-                  Record Post-Mortem
-                </Button>
+                {canEditEvent && (
+                  <Button size="sm" onClick={() => setShowRetroModal(true)}>
+                    Record Post-Mortem
+                  </Button>
+                )}
               </div>
             )}
           </Card>
@@ -748,10 +933,12 @@ export function EventDetail() {
             />
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
-            <Button variant="secondary" onClick={() => setShowTaskModal(false)}>
+            <Button type="button" variant="secondary" onClick={() => setShowTaskModal(false)}>
               Cancel
             </Button>
-            <Button type="submit">Create Task</Button>
+            <Button type="submit" disabled={savingTask}>
+              {savingTask ? 'Creating…' : 'Create Task'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -759,7 +946,7 @@ export function EventDetail() {
       {/* Submit Proposal Modal */}
       <Modal
         isOpen={showSubmitModal}
-        onClose={() => setShowSubmitModal(false)}
+        onClose={() => !submittingProposal && setShowSubmitModal(false)}
         title="Submit Proposal to Advisor"
       >
         <form onSubmit={handleSubmitProposal} className="space-y-4">
@@ -775,10 +962,17 @@ export function EventDetail() {
             rows={4}
           />
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
-            <Button variant="secondary" onClick={() => setShowSubmitModal(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={submittingProposal}
+              onClick={() => setShowSubmitModal(false)}
+            >
               Cancel
             </Button>
-            <Button type="submit">Submit Proposal</Button>
+            <Button type="submit" disabled={submittingProposal}>
+              {submittingProposal ? 'Submitting…' : 'Submit Proposal'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -786,7 +980,7 @@ export function EventDetail() {
       {/* Retrospective Modal */}
       <Modal
         isOpen={showRetroModal}
-        onClose={() => setShowRetroModal(false)}
+        onClose={() => !savingRetro && setShowRetroModal(false)}
         title="Record Event Retrospective"
         maxWidth="max-w-xl"
       >
@@ -847,10 +1041,17 @@ export function EventDetail() {
           />
 
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
-            <Button variant="secondary" onClick={() => setShowRetroModal(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={savingRetro}
+              onClick={() => setShowRetroModal(false)}
+            >
               Cancel
             </Button>
-            <Button type="submit">Finalize Retrospective</Button>
+            <Button type="submit" disabled={savingRetro}>
+              {savingRetro ? 'Saving…' : 'Finalize Retrospective'}
+            </Button>
           </div>
         </form>
       </Modal>

@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useContext } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { AuthContext } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -20,20 +22,40 @@ import {
   Search,
   List as ListIcon,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
+
+export const EVENT_TYPE_OPTIONS = [
+  { label: 'Technical Workshop', value: 'WORKSHOP' },
+  { label: 'Hackathon', value: 'HACKATHON' },
+  { label: 'Guest Lecture / Speaker', value: 'GUEST_LECTURE' },
+  { label: 'Community Meetup', value: 'MEETUP' },
+  { label: 'Competition / Contest', value: 'COMPETITION' },
+  { label: 'Social Mixer', value: 'MIXER' },
+  { label: 'Other', value: 'OTHER' },
+];
+
+export const VALID_EVENT_TYPES = new Set(EVENT_TYPE_OPTIONS.map((o) => o.value));
 
 export function EventsList() {
   const { clubId } = useParams();
   const navigate = useNavigate();
+  const auth = useContext(AuthContext);
   const { addToast } = useToast();
 
   const [events, setEvents] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [templates, setTemplates] = useState([]);
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeView, setActiveView] = useState('list'); // 'list' | 'calendar'
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creatingEvent, setCreatingEvent] = useState(false);
 
   const [formData, setFormData] = useState({
     title: '',
@@ -46,6 +68,9 @@ export function EventsList() {
     expectedAttendance: 50,
     templateId: '',
   });
+
+  const canCreateEvents =
+    !auth?.user || Boolean(auth.hasClubCapability?.('events.create', clubId));
 
   const listRef = useAnimeScope(
     ({ root, animate }) => {
@@ -60,53 +85,68 @@ export function EventsList() {
     [filterStatus, events.length, activeView]
   );
 
-  const fetchEvents = async () => {
-    try {
-      setLoading(true);
-      const [eventsRes, tmplRes] = await Promise.all([
-        fetch(
-          `/api/v1/clubs/${clubId}/events${
-            filterStatus !== 'ALL' ? `?status=${filterStatus}` : ''
-          }`
-        ),
-        fetch('/api/v1/event-templates'),
-      ]);
+  const fetchEvents = useCallback(
+    async (signal) => {
+      if (!clubId) return;
+      try {
+        setLoading(true);
+        setErrorMessage('');
+        const params = new URLSearchParams();
+        params.set('page', String(page));
+        params.set('limit', '20');
+        if (filterStatus !== 'ALL') params.set('status', filterStatus);
 
-      if (eventsRes.ok) {
-        const json = await eventsRes.json();
-        setEvents(json.data.events || []);
+        const [eventsJson, tmplJson] = await Promise.all([
+          apiClient.get(`/api/v1/clubs/${clubId}/events?${params.toString()}`, { signal }),
+          apiClient.get('/api/v1/event-templates', { signal }).catch(() => null),
+        ]);
+
+        setEvents(Array.isArray(eventsJson?.data?.events) ? eventsJson.data.events : []);
+        setPagination(eventsJson?.data?.pagination || null);
+        if (tmplJson?.data?.templates) {
+          setTemplates(Array.isArray(tmplJson.data.templates) ? tmplJson.data.templates : []);
+        }
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        setEvents([]);
+        setErrorMessage(getApiErrorMessage(err, 'Failed to load club events.'));
+      } finally {
+        setLoading(false);
       }
-      if (tmplRes.ok) {
-        const json = await tmplRes.json();
-        setTemplates(json.data.templates || []);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [clubId, filterStatus, page]
+  );
 
   useEffect(() => {
-    if (clubId) fetchEvents();
-  }, [clubId, filterStatus]);
+    const controller = new AbortController();
+    fetchEvents(controller.signal);
+    return () => controller.abort();
+  }, [fetchEvents]);
+
+  const handleStatusChange = (status) => {
+    setPage(1);
+    setFilterStatus(status);
+  };
 
   const handleCreateEvent = async (e) => {
     e.preventDefault();
+    if (creatingEvent) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+      setCreatingEvent(true);
+      const effectiveEndDate = formData.endDate || formData.startDate;
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/events`, {
+        ...formData,
+        eventType: VALID_EVENT_TYPES.has(formData.eventType) ? formData.eventType : 'OTHER',
+        endDate: effectiveEndDate,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to create event');
 
       addToast(`Event "${json.data.event.title}" created successfully!`, 'success');
       setShowCreateModal(false);
       navigate(`/clubs/${clubId}/events/${json.data.event._id}`);
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to create event'), 'error');
+    } finally {
+      setCreatingEvent(false);
     }
   };
 
@@ -117,9 +157,9 @@ export function EventsList() {
       setFormData((prev) => ({
         ...prev,
         templateId: tmplId,
-        eventType: tmpl.eventType,
-        description: tmpl.defaultDescription,
-        title: `${tmpl.name} 2026`,
+        eventType: VALID_EVENT_TYPES.has(tmpl.eventType) ? tmpl.eventType : 'OTHER',
+        description: tmpl.defaultDescription || '',
+        title: `${tmpl.name}`,
       }));
     } else {
       setFormData((prev) => ({ ...prev, templateId: '' }));
@@ -141,7 +181,7 @@ export function EventsList() {
       const q = searchQuery.toLowerCase().trim();
       if (!q) return true;
       return (
-        e.title.toLowerCase().includes(q) ||
+        (e.title && e.title.toLowerCase().includes(q)) ||
         (e.description && e.description.toLowerCase().includes(q)) ||
         (e.venueName && e.venueName.toLowerCase().includes(q))
       );
@@ -157,6 +197,7 @@ export function EventsList() {
           <div className="flex items-center gap-2">
             <div className="flex items-center rounded-lg border border-border bg-subtle p-0.5">
               <button
+                type="button"
                 onClick={() => setActiveView('list')}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors ${
                   activeView === 'list'
@@ -167,6 +208,7 @@ export function EventsList() {
                 <ListIcon className="w-3.5 h-3.5" /> Grid
               </button>
               <button
+                type="button"
                 onClick={() => setActiveView('calendar')}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors ${
                   activeView === 'calendar'
@@ -177,9 +219,11 @@ export function EventsList() {
                 <CalendarDays className="w-3.5 h-3.5" /> Timeline
               </button>
             </div>
-            <Button size="sm" onClick={() => setShowCreateModal(true)}>
-              <Plus className="w-4 h-4" /> New Event Proposal
-            </Button>
+            {canCreateEvents && (
+              <Button size="sm" onClick={() => setShowCreateModal(true)}>
+                <Plus className="w-4 h-4" /> New Event Proposal
+              </Button>
+            )}
           </div>
         }
       />
@@ -190,7 +234,8 @@ export function EventsList() {
           {['ALL', 'DRAFT', 'PROPOSED', 'APPROVED', 'PLANNING', 'COMPLETED'].map((status) => (
             <button
               key={status}
-              onClick={() => setFilterStatus(status)}
+              type="button"
+              onClick={() => handleStatusChange(status)}
               className={`px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
                 filterStatus === status
                   ? 'bg-forest-700 text-white font-semibold'
@@ -219,6 +264,14 @@ export function EventsList() {
         <Card className="text-center py-12 text-xs text-charcoal-500 font-medium">
           Loading events…
         </Card>
+      ) : errorMessage ? (
+        <Card role="alert" className="text-center py-10 space-y-3">
+          <AlertTriangle className="w-8 h-8 text-red-500 mx-auto" />
+          <p className="text-xs text-charcoal-700 font-medium">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={() => fetchEvents()}>
+            Retry
+          </Button>
+        </Card>
       ) : filteredEvents.length === 0 ? (
         <Card className="text-center py-12">
           <Calendar className="w-10 h-10 text-charcoal-300 mx-auto mb-2" />
@@ -226,9 +279,11 @@ export function EventsList() {
           <p className="text-xs text-charcoal-500 max-w-sm mx-auto mt-1 mb-4">
             No events match the selected status or search filter. Click “New Event Proposal” to create one.
           </p>
-          <Button size="sm" onClick={() => setShowCreateModal(true)}>
-            <Plus className="w-4 h-4" /> Create Event
-          </Button>
+          {canCreateEvents && (
+            <Button size="sm" onClick={() => setShowCreateModal(true)}>
+              <Plus className="w-4 h-4" /> Create Event
+            </Button>
+          )}
         </Card>
       ) : activeView === 'list' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -259,7 +314,9 @@ export function EventsList() {
                 <div className="space-y-1.5 text-xs text-charcoal-500 border-t border-border pt-3">
                   <div className="flex items-center gap-2">
                     <Calendar className="w-3.5 h-3.5 text-forest-700 flex-shrink-0" />
-                    <span>{new Date(event.startDate).toLocaleDateString()}</span>
+                    <span>
+                      {event.startDate ? new Date(event.startDate).toLocaleDateString() : 'Date TBD'}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2">
                     <MapPin className="w-3.5 h-3.5 text-charcoal-400 flex-shrink-0" />
@@ -280,7 +337,7 @@ export function EventsList() {
                     src={event.leadOrganizerId?.avatarUrl}
                   />
                   <span className="text-charcoal-700 truncate max-w-[120px]">
-                    {event.leadOrganizerId?.fullName?.split(' ')[0]}
+                    {event.leadOrganizerId?.fullName?.split(' ')[0] || 'Lead'}
                   </span>
                 </div>
                 <span className="text-forest-700 font-medium flex items-center gap-1">
@@ -292,7 +349,7 @@ export function EventsList() {
         </div>
       ) : (
         <Card className="p-4 space-y-3">
-          {filteredEvents
+          {[...filteredEvents]
             .sort((a, b) => new Date(a.startDate) - new Date(b.startDate))
             .map((event) => (
               <div
@@ -303,10 +360,12 @@ export function EventsList() {
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded bg-subtle border border-border flex flex-col items-center justify-center text-charcoal-800 flex-shrink-0">
                     <span className="text-[10px] font-bold text-forest-700">
-                      {new Date(event.startDate).toLocaleString('default', { month: 'short' })}
+                      {event.startDate
+                        ? new Date(event.startDate).toLocaleString('default', { month: 'short' })
+                        : 'TBD'}
                     </span>
                     <span className="text-sm font-bold leading-none">
-                      {new Date(event.startDate).getDate()}
+                      {event.startDate ? new Date(event.startDate).getDate() : '--'}
                     </span>
                   </div>
                   <div>
@@ -328,10 +387,38 @@ export function EventsList() {
         </Card>
       )}
 
+      {pagination && pagination.totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-charcoal-600 pt-2">
+          <span>
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasPrevPage}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Previous
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasNextPage}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Create Event Modal */}
       <Modal
         isOpen={showCreateModal}
-        onClose={() => setShowCreateModal(false)}
+        onClose={() => !creatingEvent && setShowCreateModal(false)}
         title="Create New Event or Project"
         maxWidth="max-w-xl"
       >
@@ -358,7 +445,7 @@ export function EventsList() {
             label="Event Title"
             value={formData.title}
             onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-            placeholder="e.g. Cloud Security Summit 2026"
+            placeholder="e.g. Cloud Security Summit"
             required
           />
 
@@ -376,13 +463,7 @@ export function EventsList() {
               label="Event Type"
               value={formData.eventType}
               onChange={(e) => setFormData({ ...formData, eventType: e.target.value })}
-              options={[
-                { label: 'Technical Workshop', value: 'WORKSHOP' },
-                { label: 'Campus Hackathon', value: 'HACKATHON' },
-                { label: 'Guest Speaker Session', value: 'SPEAKER_SESSION' },
-                { label: 'Cultural / Social Fest', value: 'CULTURAL_FEST' },
-                { label: 'Executive Meeting', value: 'EXECUTIVE_MEETING' },
-              ]}
+              options={EVENT_TYPE_OPTIONS}
             />
             <Input
               label="Venue / Campus Room"
@@ -405,6 +486,7 @@ export function EventsList() {
               type="datetime-local"
               value={formData.endDate}
               onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
+              required
             />
           </div>
 
@@ -433,10 +515,17 @@ export function EventsList() {
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
-            <Button variant="secondary" onClick={() => setShowCreateModal(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={creatingEvent}
+              onClick={() => setShowCreateModal(false)}
+            >
               Cancel
             </Button>
-            <Button type="submit">Create Event</Button>
+            <Button type="submit" disabled={creatingEvent}>
+              {creatingEvent ? 'Creating…' : 'Create Event'}
+            </Button>
           </div>
         </form>
       </Modal>

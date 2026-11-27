@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { Card } from '../components/ui/Card';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
@@ -28,6 +29,7 @@ export function CampusDashboard() {
   const navigate = useNavigate();
 
   const [stats, setStats] = useState(null);
+  const [currentTerm, setCurrentTerm] = useState(null);
   const [clubs, setClubs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddClubModal, setShowAddClubModal] = useState(false);
@@ -62,15 +64,12 @@ export function CampusDashboard() {
       const campusId = campus?._id || user?.campusId?._id;
       if (!campusId) return;
 
-      const res = await fetch(`/api/v1/campuses/${campusId}/stats`);
-      if (res.ok) {
-        const json = await res.json();
-        setStats(json.data.stats);
-        setClubs(json.data.clubs || []);
-      }
+      const json = await apiClient.get(`/api/v1/campuses/${campusId}/stats`);
+      setStats(json?.data?.stats || null);
+      setCurrentTerm(json?.data?.currentTerm || null);
+      setClubs(json?.data?.clubs || []);
     } catch (err) {
-      console.error(err);
-      addToast('Failed to load campus statistics', 'error');
+      addToast(getApiErrorMessage(err, 'Failed to load campus statistics'), 'error');
     } finally {
       setLoading(false);
     }
@@ -83,20 +82,14 @@ export function CampusDashboard() {
   const handleCreateClub = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/v1/clubs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newClub),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to create club');
+      const json = await apiClient.post('/api/v1/clubs', newClub);
 
       addToast(`Club "${json.data.club.name}" created!`, 'success');
       setShowAddClubModal(false);
       setNewClub({ name: '', code: '', category: 'TECHNICAL', description: '' });
       fetchCampusData();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to create club'), 'error');
     }
   };
 
@@ -136,7 +129,9 @@ export function CampusDashboard() {
             </div>
             <div>
               <h4 className="font-heading text-xs font-bold text-brand-900">
-                Annual Leadership Handover Window: 2025-2026 Academic Term
+                {currentTerm?.name
+                  ? `Annual Leadership Handover Window: ${currentTerm.name} Academic Term`
+                  : 'Annual Leadership Handover Window · Current term not configured'}
               </h4>
               <p className="text-[11px] text-mutedSlate">
                 All outgoing student leadership boards must complete formal handover packages before the term boundary.
@@ -177,7 +172,9 @@ export function CampusDashboard() {
           <div className="text-2xl font-bold text-charcoal-900">
             {loading ? '-' : stats?.totalEvents || 0}
           </div>
-          <p className="text-[11px] text-charcoal-400 mt-1">Across 2025-2026 academic term</p>
+          <p className="text-[11px] text-charcoal-400 mt-1">
+            {currentTerm?.name ? `Across ${currentTerm.name} academic term` : 'Across all terms'}
+          </p>
         </Card>
 
         <Card className="metric-card">

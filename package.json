@@ -13,6 +13,7 @@
     "dev:client": "npm run dev --workspace=client",
     "build": "npm run build --workspace=client",
     "test": "npm run test --workspace=server && npm run test --workspace=client",
+    "test:e2e": "playwright test",
     "seed": "npm run seed --workspace=server",
     "seed:dev": "npm run seed:dev --workspace=server",
     "db:indexes": "npm run db:indexes --workspace=server",
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
     "concurrently": "^9.1.2",
     "eslint": "^10.14.0",
     "globals": "^17.14.0"

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { apiClient } from '../lib/apiClient';
 
 const CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS = new Set([
   'club.view_overview',
@@ -116,30 +117,21 @@ export function AuthProvider({ children }) {
 
   const fetchCurrentUser = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/auth/me', {
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (res.ok) {
-        const json = await res.json();
-        setUser(json.data.user);
-        if (json.data.user.memberships && json.data.user.memberships.length > 0) {
-          const serverActiveId = json.data.user.lastActiveClubId;
-          const storedClubId = localStorage.getItem('clubrelay_active_club');
-          const matched =
-            json.data.user.memberships.find((m) => m.clubId && m.clubId._id === serverActiveId) ||
-            json.data.user.memberships.find((m) => m.clubId && m.clubId._id === storedClubId);
-          setActiveClub(matched ? matched.clubId : json.data.user.memberships[0].clubId);
-        } else {
-          setActiveClub(null);
-        }
+      const json = await apiClient.get('/api/v1/auth/me');
+      setUser(json?.data?.user || null);
+      if (json?.data?.user?.memberships && json.data.user.memberships.length > 0) {
+        const serverActiveId = json.data.user.lastActiveClubId;
+        const storedClubId = localStorage.getItem('clubrelay_active_club');
+        const matched =
+          json.data.user.memberships.find((m) => m.clubId && m.clubId._id === serverActiveId) ||
+          json.data.user.memberships.find((m) => m.clubId && m.clubId._id === storedClubId);
+        setActiveClub(matched ? matched.clubId : json.data.user.memberships[0].clubId);
       } else {
-        setUser(null);
         setActiveClub(null);
       }
-    } catch (err) {
-      console.error('[AuthContext] Failed to fetch current user:', err);
+    } catch {
       setUser(null);
+      setActiveClub(null);
     } finally {
       setLoading(false);
     }
@@ -150,16 +142,7 @@ export function AuthProvider({ children }) {
   }, [fetchCurrentUser]);
 
   const login = async (email, password) => {
-    const res = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json.error?.message || 'Login failed');
-    }
+    const json = await apiClient.post('/api/v1/auth/login', { email, password });
     setUser(json.data.user);
     if (json.data.user.memberships && json.data.user.memberships.length > 0) {
       const serverActiveId = json.data.user.lastActiveClubId;
@@ -180,29 +163,19 @@ export function AuthProvider({ children }) {
   };
 
   const register = async ({ fullName, email, password, accountType }) => {
-    const res = await fetch('/api/v1/auth/register', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fullName,
-        email,
-        password,
-        ...(accountType ? { accountType } : {}),
-      }),
+    return apiClient.post('/api/v1/auth/register', {
+      fullName,
+      email,
+      password,
+      ...(accountType ? { accountType } : {}),
     });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json.error?.message || 'Could not create account');
-    }
-    return json;
   };
 
   const logout = async () => {
     try {
-      await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' });
-    } catch (e) {
-      console.error(e);
+      await apiClient.post('/api/v1/auth/logout');
+    } catch {
+      // Clear local session state even if server logout call fails
     }
     setUser(null);
     setActiveClub(null);
@@ -213,12 +186,7 @@ export function AuthProvider({ children }) {
     setActiveClub(club);
     if (club && club._id) {
       localStorage.setItem('clubrelay_active_club', club._id);
-      fetch('/api/v1/auth/active-club', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clubId: club._id }),
-      }).catch(() => {});
+      apiClient.put('/api/v1/auth/active-club', { clubId: club._id }).catch(() => {});
     }
   };
 
