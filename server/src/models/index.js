@@ -8,6 +8,7 @@ export { EventTask } from './EventTask.js';
 export { EventTemplate } from './EventTemplate.js';
 export { Approval } from './Approval.js';
 export { KnowledgeItem } from './KnowledgeItem.js';
+export { KnowledgeRevision } from './KnowledgeRevision.js';
 export { Contact } from './Contact.js';
 export { Decision } from './Decision.js';
 export { Handover } from './Handover.js';

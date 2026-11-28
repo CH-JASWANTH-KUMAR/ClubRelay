@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Decision, AuditLog } from '../models/index.js';
 import { resolveClubActiveTerm } from '../services/rbacService.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const decisionSchema = z.object({
   title: z.string().min(3),
@@ -21,16 +22,28 @@ const decisionSchema = z.object({
 
 export async function listDecisions(req, res, next) {
   try {
-    const decisions = await Decision.find({
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
+    const filter = {
       clubId: req.club._id,
-    })
-      .populate('recordedById', 'fullName email avatarUrl')
-      .populate('academicTermId', 'name')
-      .sort({ meetingDate: -1 });
+    };
+
+    const [decisions, total] = await Promise.all([
+      Decision.find(filter)
+        .populate('recordedById', 'fullName email avatarUrl')
+        .populate('academicTermId', 'name')
+        .sort({ meetingDate: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Decision.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { decisions },
+      data: {
+        decisions,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);

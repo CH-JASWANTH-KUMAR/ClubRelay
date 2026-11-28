@@ -73,15 +73,18 @@ describe('Clean Demo Data Utility Suite', () => {
     const demoAttachment = await Attachment.create({
       campusId: demoCampus._id,
       clubId: demoClub._id,
-      uploaderId: demoUser._id,
-      fileName: 'test.pdf',
+      uploadedById: demoUser._id,
       originalName: 'test.pdf',
-      fileSize: 1024,
+      safeFileName: 'test.pdf',
+      sizeBytes: 1024,
       mimeType: 'application/pdf',
-      fileUrl: 'https://example.com/test.pdf',
-      fileKey: 'uploads/test.pdf',
-      relatedType: 'EVENT',
-      relatedId: demoClub._id,
+      storageProvider: 'mock',
+      bucket: 'clubrelay-local-mock',
+      objectKey: 'clubs/demo/event/test/uuid-test.pdf',
+      parentType: 'EVENT',
+      parentId: demoClub._id,
+      status: 'AVAILABLE',
+      scanStatus: 'NOT_REQUIRED',
     });
 
     const demoFederated = await FederatedIdentity.create({
@@ -247,15 +250,18 @@ describe('Clean Demo Data Utility Suite', () => {
     const demoAttachment = await Attachment.create({
       campusId: demoCampus._id,
       clubId: demoClub._id,
-      uploaderId: demoUser._id,
-      fileName: 'demo.pdf',
+      uploadedById: demoUser._id,
       originalName: 'demo.pdf',
-      fileSize: 2048,
+      safeFileName: 'demo.pdf',
+      sizeBytes: 2048,
       mimeType: 'application/pdf',
-      fileUrl: 'https://example.com/demo.pdf',
-      fileKey: 'uploads/demo.pdf',
-      relatedType: 'EVENT',
-      relatedId: demoClub._id,
+      storageProvider: 'mock',
+      bucket: 'clubrelay-local-mock',
+      objectKey: 'clubs/demo/event/live/uuid-demo.pdf',
+      parentType: 'EVENT',
+      parentId: demoClub._id,
+      status: 'AVAILABLE',
+      scanStatus: 'NOT_REQUIRED',
     });
 
     const demoFederated = await FederatedIdentity.create({

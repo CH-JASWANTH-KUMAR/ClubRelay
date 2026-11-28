@@ -14,6 +14,7 @@ import knowledgeRoutes from './routes/knowledgeRoutes.js';
 import contactRoutes from './routes/contactRoutes.js';
 import decisionRoutes from './routes/decisionRoutes.js';
 import handoverRoutes from './routes/handoverRoutes.js';
+import attachmentRoutes from './routes/attachmentRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import onboardingRoutes from './routes/onboardingRoutes.js';
@@ -134,6 +135,7 @@ app.use('/api/v1', knowledgeRoutes);
 app.use('/api/v1', contactRoutes);
 app.use('/api/v1', decisionRoutes);
 app.use('/api/v1', handoverRoutes);
+app.use('/api/v1', attachmentRoutes);
 app.use('/api/v1', reportRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
 

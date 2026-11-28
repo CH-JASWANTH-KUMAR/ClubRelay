@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Contact, AuditLog } from '../models/index.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const contactSchema = z
   .object({
@@ -20,17 +21,29 @@ const updateContactSchema = contactSchema.partial().strict();
 
 export async function listContacts(req, res, next) {
   try {
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
     const filter = {
       clubId: req.club._id,
     };
-    if (req.query.type) {
+    if (req.query.type && req.query.type !== 'ALL') {
       filter.contactType = req.query.type;
     }
 
-    const contacts = await Contact.find(filter).sort({ rating: -1, organizationName: 1 });
+    const [contacts, total] = await Promise.all([
+      Contact.find(filter)
+        .sort({ rating: -1, organizationName: 1, _id: 1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Contact.countDocuments(filter),
+    ]);
+
     return res.json({
       success: true,
-      data: { contacts },
+      data: {
+        contacts,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);

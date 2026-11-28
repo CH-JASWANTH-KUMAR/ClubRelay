@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Approval, Event, Club, AuditLog, Notification } from '../models/index.js';
 import { verifyFacultyReviewerForClub } from '../middleware/tenant.js';
 import { resolveClubAccess } from '../services/rbacService.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const reviewSchema = z.object({
   decision: z.enum(['APPROVED', 'MODIFICATIONS_REQUESTED', 'REJECTED']),
@@ -31,20 +32,30 @@ export async function listPendingApprovals(req, res, next) {
       });
     }
 
-    const approvals = await Approval.find(filter)
-      .populate({
-        path: 'eventId',
-        populate: [
-          { path: 'clubId', select: 'name code logoUrl facultyCoordinatorId' },
-          { path: 'leadOrganizerId', select: 'fullName email avatarUrl' },
-        ],
-      })
-      .populate('reviewerId', 'fullName email')
-      .sort({ createdAt: -1 });
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
+
+    const [approvals, total] = await Promise.all([
+      Approval.find(filter)
+        .populate({
+          path: 'eventId',
+          populate: [
+            { path: 'clubId', select: 'name code logoUrl facultyCoordinatorId' },
+            { path: 'leadOrganizerId', select: 'fullName email avatarUrl' },
+          ],
+        })
+        .populate('reviewerId', 'fullName email')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      Approval.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { approvals },
+      data: {
+        approvals,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -183,16 +194,27 @@ export async function listEventApprovals(req, res, next) {
       });
     }
 
-    const approvals = await Approval.find({
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
+    const approvalFilter = {
       eventId: event._id,
       clubId: event.clubId._id || event.clubId,
-    })
-      .populate('reviewerId', 'fullName email')
-      .sort({ createdAt: -1 });
+    };
+
+    const [approvals, total] = await Promise.all([
+      Approval.find(approvalFilter)
+        .populate('reviewerId', 'fullName email')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      Approval.countDocuments(approvalFilter),
+    ]);
 
     return res.json({
       success: true,
-      data: { approvals },
+      data: {
+        approvals,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);

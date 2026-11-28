@@ -327,19 +327,19 @@ export async function listClubMembersNormalized(
     }
   }
 
-  const allMembers = Array.from(mergedByUser.values());
-  let members = allMembers;
-  let pagination = null;
+  const allMembers = Array.from(mergedByUser.values()).sort((a, b) => {
+    const idA = toIdString(a.membershipId || a._id);
+    const idB = toIdString(b.membershipId || b._id);
+    return idA.localeCompare(idB);
+  });
 
-  if (page !== null || limit !== null) {
-    const parsed = parsePagination({ page: page || 1, limit: limit || 50 }, { defaultLimit: 50 });
-    members = allMembers.slice(parsed.skip, parsed.skip + parsed.limit);
-    pagination = buildPaginationMeta({
-      page: parsed.page,
-      limit: parsed.limit,
-      total: allMembers.length,
-    });
-  }
+  const parsed = parsePagination({ page: page ?? 1, limit: limit ?? 50 }, { defaultLimit: 50 });
+  const members = allMembers.slice(parsed.skip, parsed.skip + parsed.limit);
+  const pagination = buildPaginationMeta({
+    page: parsed.page,
+    limit: parsed.limit,
+    total: allMembers.length,
+  });
 
   return {
     members,

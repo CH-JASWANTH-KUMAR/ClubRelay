@@ -10,6 +10,7 @@ import { Modal } from '../components/ui/Modal';
 import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { PageHeader } from '../components/layout/PageHeader';
+import { AttachmentManager } from '../components/attachments/AttachmentManager';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
   Calendar,
@@ -27,6 +28,7 @@ import {
   AlertTriangle,
   RotateCcw,
   Lock,
+  Paperclip,
 } from 'lucide-react';
 
 const LIFECYCLE_STAGES = [
@@ -45,6 +47,7 @@ const TABS = [
   { key: 'attendees', label: 'Attendees', icon: Users },
   { key: 'budget', label: 'Budget', icon: DollarSign },
   { key: 'resources', label: 'Resources', icon: Layers },
+  { key: 'documents', label: 'Documents', icon: Paperclip },
   { key: 'approvals', label: 'Approvals', icon: FileCheck2 },
   { key: 'retrospective', label: 'Retrospective', icon: Sparkles },
 ];
@@ -779,7 +782,19 @@ export function EventDetail() {
           </Card>
         )}
 
-        {/* TAB 6: APPROVALS */}
+        {/* TAB 6: DOCUMENTS */}
+        {activeTab === 'documents' && (
+          <AttachmentManager
+            clubId={effectiveClubId}
+            parentType="EVENT"
+            parentId={eventId}
+            canUpload={canEditEvent}
+            canDelete={canEditEvent}
+            title="Event Supporting Documents"
+          />
+        )}
+
+        {/* TAB 7: APPROVALS */}
         {activeTab === 'approvals' && (
           <div className="space-y-4">
             <Card>

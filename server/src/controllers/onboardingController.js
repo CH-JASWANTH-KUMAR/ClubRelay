@@ -19,6 +19,7 @@ import {
   assignPositionAtomically,
   withSerializableTransaction,
 } from '../services/membershipService.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const campusRequestSchema = z
   .object({
@@ -180,8 +181,10 @@ export async function discoverOrganizations(req, res, next) {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const joinCode = typeof req.query.joinCode === 'string' ? req.query.joinCode.trim().toUpperCase() : '';
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
     let clubs = [];
+    let total = 0;
 
     if (joinCode) {
       const normalizedCode = normalizeJoinCode(joinCode);
@@ -197,9 +200,15 @@ export async function discoverOrganizations(req, res, next) {
             : { campusId: null },
         ],
       };
-      clubs = await Club.find(matchFilter)
-        .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
-        .lean();
+      [clubs, total] = await Promise.all([
+        Club.find(matchFilter)
+          .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
+          .sort({ name: 1, _id: 1 })
+          .skip(skip)
+          .limit(limit)
+          .lean(),
+        Club.countDocuments(matchFilter),
+      ]);
     } else if (campusId) {
       const filter = {
         campusId,
@@ -213,10 +222,15 @@ export async function discoverOrganizations(req, res, next) {
         const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         filter.$or = [{ name: regex }, { shortName: regex }, { code: regex }, { description: regex }];
       }
-      clubs = await Club.find(filter)
-        .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
-        .sort({ name: 1 })
-        .lean();
+      [clubs, total] = await Promise.all([
+        Club.find(filter)
+          .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
+          .sort({ name: 1, _id: 1 })
+          .skip(skip)
+          .limit(limit)
+          .lean(),
+        Club.countDocuments(filter),
+      ]);
     }
 
     const memberClubIds = new Set(
@@ -248,7 +262,10 @@ export async function discoverOrganizations(req, res, next) {
 
     return res.json({
       success: true,
-      data: { organizations },
+      data: {
+        organizations,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     if (err.statusCode) {

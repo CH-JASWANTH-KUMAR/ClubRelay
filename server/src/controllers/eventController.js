@@ -8,6 +8,8 @@ import {
   AuditLog,
 } from '../models/index.js';
 import { resolveClubAccess, resolveClubActiveTerm } from '../services/rbacService.js';
+import { markParentAttachmentsDeletePending } from '../services/attachmentCleanupService.js';
+import { withSerializableTransaction } from '../services/membershipService.js';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 const createEventSchema = z
@@ -528,6 +530,72 @@ export async function listEventTemplates(req, res, next) {
     return res.json({
       success: true,
       data: { templates },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteEvent(req, res, next) {
+  try {
+    const event = await Event.findById(req.params.eventId);
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
+      });
+    }
+
+    const access = await resolveClubAccess(req.user, event.clubId, { allowCampusAdmin: false });
+    if (!access.allowed || !access.capabilities.has('events.delete')) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_EVENT_DELETE',
+          message: 'Requires explicit events.delete capability inside this organization.',
+        },
+      });
+    }
+
+    if (event.status !== 'DRAFT') {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'EVENT_NOT_DRAFT',
+          message: 'Only DRAFT events may be permanently deleted.',
+        },
+      });
+    }
+
+    await withSerializableTransaction(async (session) => {
+      await markParentAttachmentsDeletePending({
+        clubId: event.clubId,
+        parentType: 'EVENT',
+        parentId: event._id,
+        deletedById: req.user._id,
+        session,
+      });
+      await EventTask.deleteMany({ eventId: event._id, clubId: event.clubId }, { session });
+      await Event.deleteOne({ _id: event._id, clubId: event.clubId }, { session });
+      await AuditLog.create(
+        [
+          {
+            campusId: access.club?.campusId || null,
+            clubId: event.clubId,
+            actorId: req.user._id,
+            action: 'EVENT_DELETED',
+            targetType: 'Event',
+            targetId: event._id,
+            metadata: { title: event.title },
+          },
+        ],
+        { session }
+      );
+    });
+
+    return res.json({
+      success: true,
+      message: 'Draft event removed and linked attachments scheduled for storage cleanup.',
     });
   } catch (err) {
     next(err);

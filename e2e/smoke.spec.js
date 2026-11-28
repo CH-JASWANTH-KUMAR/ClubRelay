@@ -403,4 +403,139 @@ test.describe('ClubRelay Package 2 Smoke Suite', () => {
     await expect(page.getByRole('button', { name: /try again/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /return home/i })).toBeVisible();
   });
+
+  test('EventDetail Documents tab executes presigned attachment upload and download flow cleanly', async ({ page }) => {
+    let attachmentsList = [];
+    const requests = await installApiMocks(page, {
+      handle: async (route, { method, pathname }) => {
+        if (pathname === '/api/v1/events/evt-docs' && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                event: {
+                  _id: 'evt-docs',
+                  title: 'Attachment Workflow Summit',
+                  eventType: 'WORKSHOP',
+                  status: 'DRAFT',
+                  startDate: '2026-11-25T10:00:00.000Z',
+                  endDate: '2026-11-25T12:00:00.000Z',
+                  clubId: MOCK_CLUB,
+                  leadOrganizerId: { _id: 'user-1', fullName: 'Ada Lovelace' },
+                },
+                tasks: [],
+                approvals: [],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/attachments` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                items: attachmentsList,
+                pagination: {
+                  page: 1,
+                  limit: 10,
+                  total: attachmentsList.length,
+                  totalPages: 1,
+                  hasNextPage: false,
+                  hasPrevPage: false,
+                },
+                policy: { maxFileSizeBytes: 10485760, scanRequired: false },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/attachments/upload-intent` && method === 'POST') {
+          await route.fulfill({
+            status: 201,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                attachment: {
+                  _id: 'att-e2e-1',
+                  originalName: 'budget-sheet.pdf',
+                  mimeType: 'application/pdf',
+                  sizeBytes: 128,
+                  status: 'PENDING_UPLOAD',
+                },
+                upload: {
+                  uploadUrl: 'http://127.0.0.1:4173/mock-presigned-put',
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/pdf' },
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/attachments/att-e2e-1/complete` && method === 'POST') {
+          attachmentsList = [
+            {
+              _id: 'att-e2e-1',
+              originalName: 'budget-sheet.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 128,
+              status: 'AVAILABLE',
+            },
+          ];
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: { attachment: attachmentsList[0] },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/attachments/att-e2e-1/download` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                downloadUrl: 'http://127.0.0.1:4173/mock-presigned-get',
+                originalName: 'budget-sheet.pdf',
+              },
+            }),
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await page.route('**/mock-presigned-put', async (route) => {
+      await route.fulfill({ status: 200, body: 'OK' });
+    });
+
+    await page.goto('/clubs/club-1/events/evt-docs');
+    await expect(page.getByText('Attachment Workflow Summit')).toBeVisible();
+
+    await page.getByRole('button', { name: /Documents/i }).click();
+    await expect(page.getByText('Event Supporting Documents')).toBeVisible();
+
+    await page.getByLabel('Select file to attach').setInputFiles({
+      name: 'budget-sheet.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n'),
+    });
+
+    await expect(page.getByText('budget-sheet.pdf', { exact: true })).toBeVisible();
+    await expect(page.getByText('Attached "budget-sheet.pdf" securely.')).toBeVisible();
+    await page.getByRole('button', { name: /Download budget-sheet\.pdf/i }).click();
+    await page.waitForTimeout(100);
+    expect(requests.some((r) => r.pathname.endsWith('/att-e2e-1/download'))).toBe(true);
+  });
 });

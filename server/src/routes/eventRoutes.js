@@ -4,6 +4,7 @@ import {
   createEvent,
   getEvent,
   updateEvent,
+  deleteEvent,
   submitProposal,
   saveRetrospective,
   listEventTemplates,
@@ -31,6 +32,7 @@ router.post(
 
 router.get('/events/:eventId', getEvent);
 router.put('/events/:eventId', updateEvent);
+router.delete('/events/:eventId', deleteEvent);
 router.post('/events/:eventId/submit', submitProposal);
 router.post('/events/:eventId/retrospective', saveRetrospective);
 

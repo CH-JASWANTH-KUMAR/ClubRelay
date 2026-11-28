@@ -12,6 +12,7 @@ import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { Avatar } from '../components/ui/EmptyState';
 import { PageHeader } from '../components/layout/PageHeader';
+import { AttachmentManager } from '../components/attachments/AttachmentManager';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
   ArrowRightLeft,
@@ -623,11 +624,35 @@ export function HandoverCenter() {
                   )}
 
                   <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                    {activeSectionKey !== 'importantDocuments' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setActiveSectionKey('importantDocuments')}
+                      >
+                        Manage Handover Files
+                      </Button>
+                    )}
                     <Button size="sm" onClick={() => handleSaveSection()}>
                       Save Section Draft
                     </Button>
                   </div>
                 </div>
+
+                {activeSectionKey === 'importantDocuments' && activeHandover?._id && (
+                  <div className="mt-6 pt-5 border-t border-border">
+                    <AttachmentManager
+                      clubId={clubId}
+                      parentType="HANDOVER"
+                      parentId={activeHandover._id}
+                      canUpload={!isAdvisoryView && activeHandover.status !== 'COMPLETED'}
+                      canDelete={!isAdvisoryView && activeHandover.status !== 'COMPLETED'}
+                      title="Handover Continuity Documents"
+                      subtitle="Protected handover files restricted to outgoing/incoming leaders and coordinators"
+                    />
+                  </div>
+                )}
               </Card>
             </div>
           </div>

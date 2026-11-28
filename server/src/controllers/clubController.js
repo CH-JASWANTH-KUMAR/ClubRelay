@@ -26,6 +26,7 @@ import {
   listClubMembersNormalized,
   removeClubMember,
 } from '../services/membershipService.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const createClubSchema = z
   .object({
@@ -99,7 +100,11 @@ export async function listClubs(req, res, next) {
         ],
       };
       if (filter.$or.length === 0) {
-        return res.json({ success: true, data: { clubs: [] } });
+        const { page, limit } = parsePagination(req.query, { defaultLimit: 20 });
+        return res.json({
+          success: true,
+          data: { clubs: [], pagination: buildPaginationMeta({ page, limit, total: 0 }) },
+        });
       }
     }
 
@@ -107,15 +112,24 @@ export async function listClubs(req, res, next) {
       filter.category = req.query.category;
     }
 
-    const clubs = await Club.find(filter)
-      .select(PUBLIC_CLUB_PROJECTION)
-      .populate('facultyCoordinatorId', 'fullName department avatarUrl')
-      .sort({ name: 1 })
-      .lean();
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
+    const [clubs, total] = await Promise.all([
+      Club.find(filter)
+        .select(PUBLIC_CLUB_PROJECTION)
+        .populate('facultyCoordinatorId', 'fullName department avatarUrl')
+        .sort({ name: 1, _id: 1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Club.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { clubs },
+      data: {
+        clubs,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -388,15 +402,14 @@ export async function getMembers(req, res, next) {
     const includeHistory = req.query.includeHistory === 'true';
     const includeAllStatus = req.query.includeAllStatus === 'true';
     const academicTermId = req.query.academicTermId || null;
-    const usePagination = req.query.page !== undefined || req.query.limit !== undefined;
 
     const result = await listClubMembersNormalized(req.club, {
       includeHistory,
       includeAllStatus,
       academicTermId,
       canViewSensitive,
-      page: usePagination ? req.query.page : null,
-      limit: usePagination ? req.query.limit : null,
+      page: req.query.page ?? 1,
+      limit: req.query.limit ?? 50,
     });
 
     return res.json({
@@ -404,7 +417,7 @@ export async function getMembers(req, res, next) {
       data: {
         members: result.members,
         positions: result.positions,
-        ...(result.pagination ? { pagination: result.pagination } : {}),
+        pagination: result.pagination,
       },
     });
   } catch (err) {

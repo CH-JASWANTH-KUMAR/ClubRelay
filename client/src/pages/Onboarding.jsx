@@ -21,6 +21,7 @@ import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { Input, Textarea } from '../components/ui/Input';
+import { PaginationBar } from '../components/ui/PaginationBar';
 
 export function Onboarding() {
   const { user, campus, refreshUser, switchClub } = useAuth();
@@ -32,6 +33,7 @@ export function Onboarding() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [discoverResults, setDiscoverResults] = useState([]);
+  const [discoverPagination, setDiscoverPagination] = useState(null);
 
   // Join by code / token state
   const [joinCode, setJoinCode] = useState('');
@@ -66,15 +68,24 @@ export function Onboarding() {
     loadSummary();
   }, []);
 
-  const handleSearchDiscovery = async (qVal = searchQuery, catVal = categoryFilter, codeVal = '') => {
+  const handleSearchDiscovery = async (
+    qVal = searchQuery,
+    catVal = categoryFilter,
+    codeVal = '',
+    targetPage = 1
+  ) => {
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({
+        page: String(targetPage),
+        limit: '20',
+      });
       if (qVal.trim()) params.set('q', qVal.trim());
       if (catVal && catVal !== 'ALL') params.set('category', catVal);
       if (codeVal.trim()) params.set('joinCode', codeVal.trim().toUpperCase());
 
       const json = await apiClient.get(`/api/v1/onboarding/discover?${params.toString()}`);
       setDiscoverResults(json.data?.organizations || []);
+      setDiscoverPagination(json.data?.pagination || null);
     } catch {
       // Ignore transient discovery search failures
     }
@@ -528,6 +539,14 @@ export function Onboarding() {
             ))}
           </div>
         )}
+
+        <PaginationBar
+          pagination={discoverPagination}
+          onPageChange={(nextPage) =>
+            handleSearchDiscovery(searchQuery, categoryFilter, '', nextPage)
+          }
+          itemLabel="organizations"
+        />
 
         {myRequests.length > 0 && (
           <div className="pt-3 border-t border-border flex flex-wrap items-center gap-2 text-xs text-mutedSlate">

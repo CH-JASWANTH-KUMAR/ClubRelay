@@ -3,12 +3,15 @@ import { Bell, LogOut, School, Calendar, Check, Search, Menu, UserCog } from 'lu
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../lib/apiClient';
 import { Avatar } from '../ui/EmptyState';
+import { PaginationBar } from '../ui/PaginationBar';
 import { Link, useNavigate } from 'react-router-dom';
 
 export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
   const { user, activeClub, memberships, switchClub, logout } = useAuth();
   const navigate = useNavigate();
   const [notifications, setNotifications] = useState([]);
+  const [notifPagination, setNotifPagination] = useState(null);
+  const [notifPage, setNotifPage] = useState(1);
   const [showNotifications, setShowNotifications] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -20,15 +23,21 @@ export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
   useEffect(() => {
     async function loadNotifications() {
       try {
-        const json = await apiClient.get('/api/v1/notifications');
-        setNotifications(json?.data?.notifications || []);
-        setUnreadCount((json?.data?.notifications || []).filter((n) => !n.isRead).length);
+        const json = await apiClient.get(`/api/v1/notifications?page=${notifPage}&limit=10`);
+        const loaded = json?.data?.notifications || [];
+        setNotifications(loaded);
+        setNotifPagination(json?.data?.pagination || null);
+        setUnreadCount(
+          typeof json?.data?.unreadCount === 'number'
+            ? json.data.unreadCount
+            : loaded.filter((n) => !n.isRead).length
+        );
       } catch {
         // Ignore transient notification load failures
       }
     }
     loadNotifications();
-  }, []);
+  }, [notifPage]);
 
   const markAllRead = async () => {
     try {
@@ -176,6 +185,14 @@ export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
                   ))
                 )}
               </div>
+
+              <PaginationBar
+                compact
+                pagination={notifPagination}
+                onPageChange={(nextPage) => setNotifPage(nextPage)}
+                itemLabel="alerts"
+                className="mt-2 pt-2"
+              />
             </div>
           )}
         </div>

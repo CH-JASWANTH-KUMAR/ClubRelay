@@ -660,16 +660,27 @@ export async function endPositionAssignment(req, res, next) {
 
 export async function listClubInvitations(req, res, next) {
   try {
-    const invitations = await ClubInvitation.find({ clubId: req.club._id })
-      .select('-tokenHash')
-      .populate('invitedById', 'fullName')
-      .populate('intendedPositionIds', 'name')
-      .sort({ createdAt: -1 })
-      .lean();
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
+    const filter = { clubId: req.club._id };
+
+    const [invitations, total] = await Promise.all([
+      ClubInvitation.find(filter)
+        .select('-tokenHash')
+        .populate('invitedById', 'fullName')
+        .populate('intendedPositionIds', 'name')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      ClubInvitation.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { invitations },
+      data: {
+        invitations,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -1172,23 +1183,7 @@ export async function createJoinRequest(req, res, next) {
 
 export async function listJoinRequests(req, res, next) {
   try {
-    const usePagination = req.query.page !== undefined || req.query.limit !== undefined;
     const filter = { clubId: req.club._id };
-
-    if (!usePagination) {
-      const requests = await ClubJoinRequest.find(filter)
-        .populate('userId', 'fullName email department avatarUrl')
-        .populate('preferredPositionIds', 'name')
-        .populate('reviewedById', 'fullName')
-        .sort({ createdAt: -1, _id: -1 })
-        .lean();
-
-      return res.json({
-        success: true,
-        data: { joinRequests: requests },
-      });
-    }
-
     const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
     const [requests, total] = await Promise.all([
       ClubJoinRequest.find(filter)

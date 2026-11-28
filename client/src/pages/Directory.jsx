@@ -1,25 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { Card, CardHeader } from '../components/ui/Card';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { PageHeader } from '../components/layout/PageHeader';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
-  Users,
   Plus,
   Star,
   Mail,
   Phone,
   Clock,
-  DollarSign,
-  Tag,
-  Building,
+  AlertTriangle,
 } from 'lucide-react';
 
 export function Directory() {
@@ -27,8 +25,11 @@ export function Directory() {
   const { addToast } = useToast();
 
   const [contacts, setContacts] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [filterType, setFilterType] = useState('ALL');
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
   const [formData, setFormData] = useState({
@@ -57,36 +58,49 @@ export function Directory() {
     [filterType, contacts.length]
   );
 
-  const fetchContacts = async () => {
-    try {
-      setLoading(true);
-      const url = `/api/v1/clubs/${clubId}/contacts${filterType !== 'ALL' ? `?type=${filterType}` : ''}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const json = await res.json();
-        setContacts(json.data.contacts || []);
+  const fetchContacts = useCallback(
+    async (signal) => {
+      if (!clubId) return;
+      try {
+        setLoading(true);
+        setErrorMessage('');
+        const params = new URLSearchParams({
+          page: String(page),
+          limit: '20',
+        });
+        if (filterType !== 'ALL') params.set('type', filterType);
+        const json = await apiClient.get(
+          `/api/v1/clubs/${clubId}/contacts?${params.toString()}`,
+          { signal }
+        );
+        setContacts(Array.isArray(json?.data?.contacts) ? json.data.contacts : []);
+        setPagination(json?.data?.pagination || null);
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        setContacts([]);
+        setErrorMessage(getApiErrorMessage(err, 'Failed to load partner contacts.'));
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [clubId, filterType, page]
+  );
 
   useEffect(() => {
-    if (clubId) fetchContacts();
-  }, [clubId, filterType]);
+    const controller = new AbortController();
+    fetchContacts(controller.signal);
+    return () => controller.abort();
+  }, [fetchContacts]);
+
+  const handleFilterChange = (type) => {
+    setPage(1);
+    setFilterType(type);
+  };
 
   const handleAddContact = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/contacts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to add contact');
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/contacts`, formData);
 
       addToast(`Added "${json.data.contact.organizationName}" to Directory`, 'success');
       setShowAddModal(false);
@@ -102,9 +116,10 @@ export function Directory() {
         rating: 5,
         notes: '',
       });
-      fetchContacts();
+      setPage(1);
+      await fetchContacts();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to add contact'), 'error');
     }
   };
 
@@ -125,7 +140,8 @@ export function Directory() {
         {['ALL', 'SPONSOR', 'VENDOR', 'SPEAKER', 'MENTOR'].map((type) => (
           <button
             key={type}
-            onClick={() => setFilterType(type)}
+            type="button"
+            onClick={() => handleFilterChange(type)}
             className={`px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
               filterType === type
                 ? 'bg-forest-700 text-white font-semibold'
@@ -138,7 +154,19 @@ export function Directory() {
       </div>
 
       {/* Contacts Grid */}
-      {contacts.length === 0 ? (
+      {loading ? (
+        <Card className="text-center py-12 text-xs text-charcoal-400">
+          Loading directory contacts...
+        </Card>
+      ) : errorMessage ? (
+        <Card className="text-center py-10 space-y-2">
+          <AlertTriangle className="w-5 h-5 text-coral-600 mx-auto" />
+          <p className="text-xs text-coral-700">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={() => fetchContacts()}>
+            Retry
+          </Button>
+        </Card>
+      ) : contacts.length === 0 ? (
         <Card className="text-center py-12 text-xs text-charcoal-400">
           No contacts recorded in this category.
         </Card>
@@ -151,7 +179,6 @@ export function Directory() {
                   <Badge variant={c.contactType === 'SPONSOR' ? 'approved' : 'default'} size="sm">
                     {c.contactType}
                   </Badge>
-                  {/* Rating Stars */}
                   <div className="flex items-center gap-0.5 text-amber-500">
                     {Array.from({ length: c.rating || 5 }).map((_, i) => (
                       <Star key={i} className="w-3 h-3 fill-current" />
@@ -213,6 +240,12 @@ export function Directory() {
           ))}
         </div>
       )}
+
+      <PaginationBar
+        pagination={pagination}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        itemLabel="contacts"
+      />
 
       {/* Add Partner Modal */}
       <Modal isOpen={showAddModal} onClose={() => setShowAddModal(false)} title="Register Partner or Vendor">
@@ -285,7 +318,7 @@ export function Directory() {
           />
 
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
-            <Button variant="secondary" onClick={() => setShowAddModal(false)}>
+            <Button type="button" variant="secondary" onClick={() => setShowAddModal(false)}>
               Cancel
             </Button>
             <Button type="submit">Save Partner Record</Button>
@@ -295,4 +328,3 @@ export function Directory() {
     </div>
   );
 }
-

@@ -4,6 +4,9 @@ import {
   createKnowledge,
   getKnowledge,
   updateKnowledge,
+  deleteKnowledge,
+  listKnowledgeRevisions,
+  getKnowledgeRevision,
 } from '../controllers/knowledgeController.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireClubPermission } from '../middleware/tenant.js';
@@ -31,6 +34,21 @@ router.put(
   '/clubs/:clubId/knowledge/:id',
   requireClubPermission(['knowledge.edit'], { allowCampusAdmin: false }),
   updateKnowledge
+);
+router.delete(
+  '/clubs/:clubId/knowledge/:id',
+  requireClubPermission(['knowledge.delete'], { allowCampusAdmin: false }),
+  deleteKnowledge
+);
+router.get(
+  '/clubs/:clubId/knowledge/:id/revisions',
+  requireClubPermission(['knowledge.view'], { allowCampusAdmin: true, allowAssignedFaculty: true }),
+  listKnowledgeRevisions
+);
+router.get(
+  '/clubs/:clubId/knowledge/:id/revisions/:revisionId',
+  requireClubPermission(['knowledge.view'], { allowCampusAdmin: true, allowAssignedFaculty: true }),
+  getKnowledgeRevision
 );
 
 export default router;

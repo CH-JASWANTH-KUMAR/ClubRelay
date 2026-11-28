@@ -11,6 +11,7 @@ import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { Avatar } from '../components/ui/EmptyState';
 import { PageHeader } from '../components/layout/PageHeader';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
   UserPlus,
@@ -52,7 +53,11 @@ export function Members() {
   const [positions, setPositions] = useState([]);
   const [terms, setTerms] = useState([]);
   const [joinRequests, setJoinRequests] = useState([]);
+  const [reqPagination, setReqPagination] = useState(null);
+  const [reqPage, setReqPage] = useState(1);
   const [invitations, setInvitations] = useState([]);
+  const [invPagination, setInvPagination] = useState(null);
+  const [invPage, setInvPage] = useState(1);
   const [lastInviteUrl, setLastInviteUrl] = useState('');
 
   const [selectedTermId, setSelectedTermId] = useState('ALL');
@@ -139,21 +144,27 @@ export function Members() {
     }
   };
 
-  const fetchJoinRequests = async () => {
+  const fetchJoinRequests = async (targetPage = reqPage) => {
     if (!canApproveRequests) return;
     try {
-      const json = await apiClient.get(`/api/v1/clubs/${clubId}/join-requests`);
+      const json = await apiClient.get(
+        `/api/v1/clubs/${clubId}/join-requests?page=${targetPage}&limit=20`
+      );
       setJoinRequests(json.data?.joinRequests || []);
+      setReqPagination(json.data?.pagination || null);
     } catch {
       // Ignored cleanly
     }
   };
 
-  const fetchInvitations = async () => {
+  const fetchInvitations = async (targetPage = invPage) => {
     if (!canInvite) return;
     try {
-      const json = await apiClient.get(`/api/v1/clubs/${clubId}/invitations`);
+      const json = await apiClient.get(
+        `/api/v1/clubs/${clubId}/invitations?page=${targetPage}&limit=20`
+      );
       setInvitations(json.data?.invitations || []);
+      setInvPagination(json.data?.pagination || null);
     } catch {
       // Ignored cleanly
     }
@@ -162,10 +173,20 @@ export function Members() {
   useEffect(() => {
     if (clubId) {
       fetchTerms();
-      fetchJoinRequests();
-      fetchInvitations();
     }
   }, [clubId]);
+
+  useEffect(() => {
+    if (clubId) {
+      fetchJoinRequests(reqPage);
+    }
+  }, [clubId, reqPage]);
+
+  useEffect(() => {
+    if (clubId) {
+      fetchInvitations(invPage);
+    }
+  }, [clubId, invPage]);
 
   useEffect(() => {
     if (clubId) {
@@ -820,6 +841,11 @@ export function Members() {
               ))}
             </div>
           )}
+          <PaginationBar
+            pagination={reqPagination}
+            onPageChange={(nextPage) => setReqPage(nextPage)}
+            itemLabel="requests"
+          />
         </Card>
       )}
 
@@ -898,6 +924,11 @@ export function Members() {
               ))}
             </div>
           )}
+          <PaginationBar
+            pagination={invPagination}
+            onPageChange={(nextPage) => setInvPage(nextPage)}
+            itemLabel="invitations"
+          />
         </Card>
       )}
 

@@ -19,6 +19,7 @@ import {
   EventTemplate,
   Approval,
   KnowledgeItem,
+  KnowledgeRevision,
   Contact,
   Decision,
   Handover,
@@ -189,6 +190,15 @@ export async function cleanDemoData({
   });
   const demoKnowledgeIds = demoKnowledge.map((k) => k._id);
 
+  const demoKnowledgeRevisions = await KnowledgeRevision.find({
+    $or: [
+      { campusId: { $in: demoCampusIds } },
+      { clubId: { $in: demoClubIds } },
+      { knowledgeItemId: { $in: demoKnowledgeIds } },
+    ],
+  });
+  const demoKnowledgeRevisionIds = demoKnowledgeRevisions.map((r) => r._id);
+
   const demoContacts = await Contact.find({
     $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
   });
@@ -219,7 +229,12 @@ export async function cleanDemoData({
 
   // Attachment records associated with demo campus, clubs, or uploaders
   const demoAttachments = await Attachment.find({
-    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }, { uploaderId: { $in: demoUserIds } }],
+    $or: [
+      { campusId: { $in: demoCampusIds } },
+      { clubId: { $in: demoClubIds } },
+      { uploadedById: { $in: demoUserIds } },
+      { uploaderId: { $in: demoUserIds } },
+    ],
   });
   const demoAttachmentIds = demoAttachments.map((a) => a._id);
 
@@ -249,6 +264,7 @@ export async function cleanDemoData({
     { name: 'EventTemplates', count: demoTemplates.length, sample: sampleFormat(demoTemplates) },
     { name: 'Approvals', count: demoApprovals.length, sample: sampleFormat(demoApprovals) },
     { name: 'KnowledgeItems', count: demoKnowledge.length, sample: sampleFormat(demoKnowledge) },
+    { name: 'KnowledgeRevisions', count: demoKnowledgeRevisions.length, sample: sampleFormat(demoKnowledgeRevisions) },
     { name: 'Contacts', count: demoContacts.length, sample: sampleFormat(demoContacts) },
     { name: 'Decisions', count: demoDecisions.length, sample: sampleFormat(demoDecisions) },
     { name: 'Handovers', count: demoHandovers.length, sample: sampleFormat(demoHandovers) },
@@ -293,6 +309,7 @@ export async function cleanDemoData({
       await Handover.deleteMany({ _id: { $in: demoHandoverIds } }, { session });
       await Decision.deleteMany({ _id: { $in: demoDecisionIds } }, { session });
       await Contact.deleteMany({ _id: { $in: demoContactIds } }, { session });
+      await KnowledgeRevision.deleteMany({ _id: { $in: demoKnowledgeRevisionIds } }, { session });
       await KnowledgeItem.deleteMany({ _id: { $in: demoKnowledgeIds } }, { session });
       await Approval.deleteMany({ _id: { $in: demoApprovalIds } }, { session });
       await EventTemplate.deleteMany({ _id: { $in: demoTemplateIds } }, { session });
