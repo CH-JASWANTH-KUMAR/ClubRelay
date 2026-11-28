@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/testRequest.js';
+import { getSentMockEmails } from '../services/emailService.js';
 import mongoose from 'mongoose';
 import app from '../app.js';
 import { connectDB, disconnectDB } from '../config/db.js';
@@ -151,6 +152,16 @@ describe('Organization Onboarding, Custom Structure Builder & Capability RBAC Su
       });
       expect(regRes.status).toBe(201);
       expect(regRes.body.data.accountType).toBe('PERSONAL');
+
+      const sentVerifyMail = getSentMockEmails()
+        .reverse()
+        .find((m) => m.to === 'solo.organizer@gmail.com' && m.template === 'VERIFY_EMAIL');
+      const tokenMatch = sentVerifyMail?.text?.match(/token=([a-f0-9]+)/);
+      expect(tokenMatch?.[1]).toBeTruthy();
+      const verifyRes = await request(app)
+        .post('/api/v1/auth/verify-email')
+        .send({ token: tokenMatch[1] });
+      expect(verifyRes.status).toBe(200);
 
       const personalCookie = await loginAs('solo.organizer@gmail.com');
 

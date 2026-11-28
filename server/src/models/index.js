@@ -22,3 +22,4 @@ export { ClubPositionAssignment } from './ClubPositionAssignment.js';
 export { ClubInvitation } from './ClubInvitation.js';
 export { ClubJoinRequest } from './ClubJoinRequest.js';
 export { CampusRequest } from './CampusRequest.js';
+export { EmailOutbox } from './EmailOutbox.js';

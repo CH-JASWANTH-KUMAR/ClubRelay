@@ -51,6 +51,10 @@ const clubJoinRequestSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    withdrawnAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,

@@ -12,6 +12,10 @@ function lazyNamed(loader, exportName) {
 const AppLayout = lazyNamed(() => import('./components/layout/AppLayout'), 'AppLayout');
 const LandingPage = lazyNamed(() => import('./pages/LandingPage'), 'LandingPage');
 const Login = lazyNamed(() => import('./pages/Login'), 'Login');
+const ForgotPassword = lazyNamed(() => import('./pages/ForgotPassword'), 'ForgotPassword');
+const ResetPassword = lazyNamed(() => import('./pages/ResetPassword'), 'ResetPassword');
+const VerifyEmail = lazyNamed(() => import('./pages/VerifyEmail'), 'VerifyEmail');
+const AccountSettings = lazyNamed(() => import('./pages/AccountSettings'), 'AccountSettings');
 const AcceptInvitation = lazyNamed(() => import('./pages/AcceptInvitation'), 'AcceptInvitation');
 const Onboarding = lazyNamed(() => import('./pages/Onboarding'), 'Onboarding');
 const CreateClubWizard = lazyNamed(() => import('./pages/CreateClubWizard'), 'CreateClubWizard');
@@ -87,10 +91,13 @@ export function AppRoutes() {
           {/* Public Marketing Landing Page */}
           <Route path="/" element={<LandingPage />} />
 
-          {/* Public Login & Sign Up */}
+          {/* Public Login, Sign Up & Account Recovery */}
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Login initialTab="register" />} />
           <Route path="/register" element={<Login initialTab="register" />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
+          <Route path="/verify-email" element={<VerifyEmail />} />
           <Route path="/invitations/accept" element={<AcceptInvitation />} />
 
           {/* Protected Application Workspace */}
@@ -101,6 +108,7 @@ export function AppRoutes() {
               </ProtectedRoute>
             }
           >
+            <Route path="/account" element={<AccountSettings />} />
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/clubs/create" element={<CreateClubWizard />} />
             <Route path="/clubs/create/:clubId" element={<CreateClubWizard />} />

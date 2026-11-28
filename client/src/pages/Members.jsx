@@ -183,11 +183,25 @@ export function Members() {
       });
 
       setLastInviteUrl(`${window.location.origin}${json.data.inviteUrl}`);
-      addToast(`Invitation issued for ${inviteForm.email.trim()}`, 'success');
+      const deliveryMsg =
+        json.data?.deliveryStatus === 'SENT'
+          ? 'Email invitation delivered.'
+          : 'Invitation created and queued for delivery.';
+      addToast(`Invitation issued for ${inviteForm.email.trim()}. ${deliveryMsg}`, 'success');
       setInviteForm({ email: '', positionId: '', message: '' });
       fetchInvitations();
     } catch (err) {
       addToast(getApiErrorMessage(err, 'Failed to create invitation.'), 'error');
+    }
+  };
+
+  const handleResendInvite = async (invId) => {
+    try {
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/invitations/${invId}/resend`);
+      addToast(json?.message || 'Invitation resent with a rotated token.', 'success');
+      fetchInvitations();
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Could not resend invitation.'), 'error');
     }
   };
 
@@ -863,13 +877,22 @@ export function Members() {
                     </p>
                   </div>
                   {inv.status === 'PENDING' && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleRevokeInvite(inv._id)}
-                    >
-                      Revoke
-                    </Button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleResendInvite(inv._id)}
+                      >
+                        Resend
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleRevokeInvite(inv._id)}
+                      >
+                        Revoke
+                      </Button>
+                    </div>
                   )}
                 </div>
               ))}

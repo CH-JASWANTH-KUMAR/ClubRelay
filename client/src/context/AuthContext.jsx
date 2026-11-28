@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { apiClient } from '../lib/apiClient';
+import { apiClient, resetCsrfCache } from '../lib/apiClient';
 
 const CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS = new Set([
   'club.view_overview',
@@ -179,6 +179,7 @@ export function AuthProvider({ children }) {
     }
     setUser(null);
     setActiveClub(null);
+    resetCsrfCache();
     localStorage.removeItem('clubrelay_active_club');
   };
 

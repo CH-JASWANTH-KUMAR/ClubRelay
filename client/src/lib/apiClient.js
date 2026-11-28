@@ -1,4 +1,9 @@
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const CSRF_COOKIE_NAME = 'cr_csrf_token';
+
+let cachedCsrfToken = null;
+let inFlightCsrfFetch = null;
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'API_ERROR', details = null, cause = null } = {}) {
@@ -13,10 +18,60 @@ export class ApiError extends Error {
   }
 }
 
+export function resetCsrfCache() {
+  cachedCsrfToken = null;
+  inFlightCsrfFetch = null;
+}
+
 function resolveUrl(path) {
   if (/^https?:\/\//i.test(path)) return path;
   if (!API_BASE_URL) return path;
   return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+function isSameApiOrigin(path) {
+  if (!/^https?:\/\//i.test(path)) return true;
+  if (API_BASE_URL && path.startsWith(API_BASE_URL)) return true;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return path.startsWith(window.location.origin);
+  }
+  return false;
+}
+
+function readCsrfCookie() {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${CSRF_COOKIE_NAME}=`)) {
+      return decodeURIComponent(trimmed.slice(CSRF_COOKIE_NAME.length + 1));
+    }
+  }
+  return null;
+}
+
+async function fetchFreshCsrfToken() {
+  if (inFlightCsrfFetch) {
+    return inFlightCsrfFetch;
+  }
+  inFlightCsrfFetch = (async () => {
+    try {
+      const res = await fetch(resolveUrl('/api/v1/auth/csrf-token'), {
+        method: 'GET',
+        credentials: 'include',
+      });
+      if (!res?.ok) return null;
+      const json = await parseResponseBody(res);
+      const token = json?.data?.csrfToken || readCsrfCookie();
+      if (token) cachedCsrfToken = token;
+      return token;
+    } catch {
+      return null;
+    } finally {
+      inFlightCsrfFetch = null;
+    }
+  })();
+  return inFlightCsrfFetch;
 }
 
 function defaultStatusMessage(status) {
@@ -78,7 +133,7 @@ export function getApiErrorMessage(err, fallback = 'Something went wrong. Please
   return err.message || fallback;
 }
 
-export async function apiRequest(path, options = {}) {
+export async function apiRequest(path, options = {}, _retriedCsrf = false) {
   const {
     method = 'GET',
     body,
@@ -87,6 +142,9 @@ export async function apiRequest(path, options = {}) {
     credentials = 'include',
     expectText = false,
   } = options;
+
+  const upperMethod = String(method).toUpperCase();
+  const sameApi = isSameApiOrigin(path);
 
   const headers = new Headers(customHeaders);
   let serializedBody = body;
@@ -104,13 +162,22 @@ export async function apiRequest(path, options = {}) {
     serializedBody = JSON.stringify(body);
   }
 
+  // Attach signed CSRF token from cookie/cache ONLY on same-origin mutating requests
+  if (sameApi && MUTATING_METHODS.has(upperMethod) && !headers.has('X-CSRF-Token')) {
+    const token = readCsrfCookie() || cachedCsrfToken;
+    if (token) {
+      headers.set('X-CSRF-Token', token);
+    }
+  }
+
+  const targetUrl = resolveUrl(path);
   let response;
   try {
-    response = await fetch(resolveUrl(path), {
-      method,
+    response = await fetch(targetUrl, {
+      method: upperMethod,
       headers,
       body: serializedBody,
-      credentials,
+      credentials: sameApi ? credentials : 'omit',
       signal,
     });
   } catch (err) {
@@ -129,6 +196,23 @@ export async function apiRequest(path, options = {}) {
   }
 
   const parsed = await parseResponseBody(response);
+
+  if (
+    !response.ok &&
+    response.status === 403 &&
+    parsed?.error?.code === 'CSRF_TOKEN_INVALID' &&
+    sameApi &&
+    MUTATING_METHODS.has(upperMethod) &&
+    !_retriedCsrf &&
+    path !== '/api/v1/auth/csrf-token'
+  ) {
+    const freshToken = await fetchFreshCsrfToken();
+    if (freshToken) {
+      const retryHeaders = new Headers(customHeaders);
+      retryHeaders.set('X-CSRF-Token', freshToken);
+      return apiRequest(path, { ...options, headers: retryHeaders }, true);
+    }
+  }
 
   if (!response.ok) {
     const status = response.status || 500;
@@ -166,4 +250,3 @@ export const apiClient = {
 };
 
 export default apiClient;
-

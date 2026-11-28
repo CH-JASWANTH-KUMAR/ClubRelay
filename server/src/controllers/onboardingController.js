@@ -330,6 +330,13 @@ export async function acceptInvitation(req, res, next) {
       });
     }
 
+    if (invitation.status === 'DECLINED') {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'INVITATION_DECLINED', message: 'This invitation has already been declined.' },
+      });
+    }
+
     if (invitation.status === 'EXPIRED' || invitation.expiresAt <= now) {
       if (invitation.status !== 'EXPIRED') {
         invitation.status = 'EXPIRED';
@@ -514,6 +521,106 @@ export async function acceptInvitation(req, res, next) {
         error: { code: err.code || 'INVITATION_ERROR', message: err.message },
       });
     }
+    next(err);
+  }
+}
+
+export async function declineInvitation(req, res, next) {
+  try {
+    const data = acceptInvitationSchema.parse(req.body);
+    const now = new Date();
+
+    const query = data.token
+      ? { tokenHash: hashInvitationToken(data.token) }
+      : { _id: data.invitationId };
+
+    const invitation = await ClubInvitation.findOne(query).populate('clubId', 'name code campusId');
+    if (!invitation || !invitation.clubId) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'INVITATION_NOT_FOUND', message: 'Invitation not found or invalid.' },
+      });
+    }
+
+    if (invitation.email.toLowerCase() !== (req.user.email || '').toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'INVITATION_EMAIL_MISMATCH',
+          message: 'You can only decline an invitation sent to your email address.',
+        },
+      });
+    }
+
+    if (invitation.status === 'REVOKED') {
+      return res.status(410).json({
+        success: false,
+        error: { code: 'INVITATION_REVOKED', message: 'This invitation was already revoked.' },
+      });
+    }
+    if (invitation.status === 'EXPIRED' || invitation.expiresAt <= now) {
+      return res.status(410).json({
+        success: false,
+        error: { code: 'INVITATION_EXPIRED', message: 'This invitation has already expired.' },
+      });
+    }
+    if (invitation.status !== 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'INVITATION_ALREADY_PROCESSED',
+          message: `This invitation has already been ${invitation.status.toLowerCase()}.`,
+        },
+      });
+    }
+
+    const declined = await ClubInvitation.findOneAndUpdate(
+      {
+        _id: invitation._id,
+        status: 'PENDING',
+        expiresAt: { $gt: now },
+      },
+      {
+        $set: {
+          status: 'DECLINED',
+          declinedAt: now,
+          declinedByUserId: req.user._id,
+        },
+      },
+      { new: true }
+    );
+
+    if (!declined) {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'INVITATION_ALREADY_PROCESSED',
+          message: 'This invitation is no longer pending.',
+        },
+      });
+    }
+
+    await AuditLog.create({
+      campusId: invitation.clubId.campusId || null,
+      clubId: invitation.clubId._id,
+      actorId: req.user._id,
+      action: 'INVITATION_DECLINED',
+      targetType: 'ClubInvitation',
+      targetId: declined._id,
+    });
+
+    return res.json({
+      success: true,
+      message: `Declined invitation to ${invitation.clubId.name}.`,
+      data: {
+        invitation: {
+          _id: declined._id,
+          status: declined.status,
+          declinedAt: declined.declinedAt,
+        },
+      },
+    });
+  } catch (err) {
     next(err);
   }
 }

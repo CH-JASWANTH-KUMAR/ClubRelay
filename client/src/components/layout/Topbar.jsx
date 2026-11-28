@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, LogOut, School, Calendar, Check, Search, Menu } from 'lucide-react';
+import { Bell, LogOut, School, Calendar, Check, Search, Menu, UserCog } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { apiClient } from '../../lib/apiClient';
 import { Avatar } from '../ui/EmptyState';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
   const { user, activeClub, memberships, switchClub, logout } = useAuth();
@@ -19,14 +20,11 @@ export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
   useEffect(() => {
     async function loadNotifications() {
       try {
-        const res = await fetch('/api/v1/notifications');
-        if (res.ok) {
-          const json = await res.json();
-          setNotifications(json.data?.notifications || []);
-          setUnreadCount((json.data?.notifications || []).filter((n) => !n.isRead).length);
-        }
-      } catch (e) {
-        console.error(e);
+        const json = await apiClient.get('/api/v1/notifications');
+        setNotifications(json?.data?.notifications || []);
+        setUnreadCount((json?.data?.notifications || []).filter((n) => !n.isRead).length);
+      } catch {
+        // Ignore transient notification load failures
       }
     }
     loadNotifications();
@@ -37,12 +35,12 @@ export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
       await Promise.all(
         notifications
           .filter((n) => !n.isRead)
-          .map((n) => fetch(`/api/v1/notifications/${n._id}/read`, { method: 'PUT' }))
+          .map((n) => apiClient.put(`/api/v1/notifications/${n._id}/read`))
       );
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadCount(0);
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore notification mark-read errors cleanly
     }
   };
 
@@ -182,12 +180,20 @@ export function Topbar({ onOpenMobileNav, onOpenCommandPalette }) {
           )}
         </div>
 
-        {/* User Avatar & Logout */}
+        {/* User Avatar, Account Settings & Logout */}
         <div className="flex items-center gap-2 pl-2 border-l border-border">
-          <Avatar name={user?.fullName || 'User'} size="sm" src={user?.avatarUrl} />
-          <span className="text-xs font-medium text-charcoal-800 hidden md:inline truncate max-w-[120px]">
-            {user?.fullName?.split(' ')[0]}
-          </span>
+          <Link
+            to="/account"
+            title="Account & Security Settings"
+            aria-label="Account & Security Settings"
+            className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-subtle transition-colors"
+          >
+            <Avatar name={user?.fullName || 'User'} size="sm" src={user?.avatarUrl} />
+            <span className="text-xs font-medium text-charcoal-800 hidden md:inline truncate max-w-[120px]">
+              {user?.fullName?.split(' ')[0]}
+            </span>
+            <UserCog className="w-3.5 h-3.5 text-mutedSlate hidden sm:inline" />
+          </Link>
           <button
             onClick={logout}
             className="p-1.5 rounded text-charcoal-500 hover:text-red-700 hover:bg-red-50 focus-visible:outline-red-700 ml-1"

@@ -30,16 +30,18 @@ import {
   endPositionAssignment,
   listClubInvitations,
   createClubInvitation,
+  resendClubInvitation,
   revokeClubInvitation,
   createJoinRequest,
   listJoinRequests,
   reviewJoinRequest,
+  withdrawJoinRequest,
   suspendMember,
   reinstateMember,
   transferWorkspaceOwnership,
   createClubTerm,
 } from '../controllers/structureController.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
 import {
   requireClubPermission,
   requireCampusRole,
@@ -51,8 +53,8 @@ router.use(requireAuth);
 
 // Organization listing & creation
 router.get('/', listClubs);
-router.post('/', requireCampusRole('CAMPUS_ADMIN'), createClub);
-router.post('/wizard/draft', createDraftClub);
+router.post('/', requireVerifiedEmail, requireCampusRole('CAMPUS_ADMIN'), createClub);
+router.post('/wizard/draft', requireVerifiedEmail, createDraftClub);
 
 // Draft & Wizard endpoints
 router.put(
@@ -67,6 +69,7 @@ router.post(
 );
 router.post(
   '/:clubId/wizard/activate',
+  requireVerifiedEmail,
   requireClubPermission(['club.manage_settings'], { allowCampusAdmin: true }),
   activateDraftClub
 );
@@ -183,6 +186,7 @@ router.post(
 
 router.post(
   '/:clubId/assignments',
+  requireVerifiedEmail,
   requireClubPermission(['members.assign_positions'], { allowCampusAdmin: true }),
   assignPositionToMember
 );
@@ -199,8 +203,15 @@ router.get(
 );
 router.post(
   '/:clubId/invitations',
+  requireVerifiedEmail,
   requireClubPermission(['members.invite'], { allowCampusAdmin: true }),
   createClubInvitation
+);
+router.post(
+  '/:clubId/invitations/:invId/resend',
+  requireVerifiedEmail,
+  requireClubPermission(['members.invite'], { allowCampusAdmin: true }),
+  resendClubInvitation
 );
 router.post(
   '/:clubId/invitations/:invId/revoke',
@@ -208,7 +219,8 @@ router.post(
   revokeClubInvitation
 );
 
-router.post('/:clubId/join-requests', createJoinRequest);
+router.post('/:clubId/join-requests', requireVerifiedEmail, createJoinRequest);
+router.post('/:clubId/join-requests/:requestId/withdraw', withdrawJoinRequest);
 router.get(
   '/:clubId/join-requests',
   requireClubPermission(['members.approve_requests', 'members.manage'], { allowCampusAdmin: true }),

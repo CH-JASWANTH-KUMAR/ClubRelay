@@ -392,6 +392,37 @@ export async function migrateAllLegacyClubs({
 
 export const runMembershipMigration = migrateAllLegacyClubs;
 
+/**
+ * Non-destructive compatibility audit report inspecting email-verification posture across accounts
+ * without auto-marking unverified legacy emails as verified.
+ */
+export async function getLegacyEmailVerificationReport() {
+  const [totalActiveUsers, verifiedUsers, requiredUnverifiedUsers, legacyCompatUnverifiedUsers] =
+    await Promise.all([
+      User.countDocuments({ isActive: true, isDeleted: { $ne: true } }),
+      User.countDocuments({ isActive: true, isDeleted: { $ne: true }, isEmailVerified: true }),
+      User.countDocuments({
+        isActive: true,
+        isDeleted: { $ne: true },
+        isEmailVerified: { $ne: true },
+        emailVerificationRequired: true,
+      }),
+      User.countDocuments({
+        isActive: true,
+        isDeleted: { $ne: true },
+        isEmailVerified: { $ne: true },
+        emailVerificationRequired: { $ne: true },
+      }),
+    ]);
+
+  return {
+    totalActiveUsers,
+    verifiedUsers,
+    requiredUnverifiedUsers,
+    legacyCompatUnverifiedUsers,
+  };
+}
+
 // Explicit CLI entrypoint (dry-run by default; requires --apply for mutations)
 const isCli =
   process.argv[1] &&

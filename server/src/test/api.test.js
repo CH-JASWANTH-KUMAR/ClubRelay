@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/testRequest.js';
 import { spawnSync } from 'child_process';
 import app from '../app.js';
 import { connectDB, disconnectDB } from '../config/db.js';
@@ -673,6 +673,11 @@ describe('ClubRelay Production Engineering Hardening Test Suite', () => {
               ...process.env,
               NODE_ENV: 'production',
               JWT_SECRET: 'a_very_long_production_secret_32_characters_minimum!',
+              CSRF_SECRET: 'b_very_long_production_csrf_secret_32_characters_min!',
+              EMAIL_OUTBOX_ENCRYPTION_KEY: 'c_very_long_outbox_encryption_key_32_characters_min!',
+              EMAIL_PROVIDER: 'resend',
+              EMAIL_FROM: 'ClubRelay <noreply@clubrelay.edu>',
+              RESEND_API_KEY: 're_test_valid_placeholder_key',
               CLIENT_ORIGIN: 'https://clubrelay.edu,https://admin.clubrelay.edu',
               MONGODB_URI: 'mongodb+srv://user:pass@cluster0.mongodb.net/prod',
             },

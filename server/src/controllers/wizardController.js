@@ -24,6 +24,7 @@ import {
   assignPositionAtomically,
   withSerializableTransaction,
 } from '../services/membershipService.js';
+import { dispatchOutboxBatch, enqueueEmail } from '../services/emailService.js';
 
 const governanceSchema = z
   .object({
@@ -658,6 +659,19 @@ export async function activateDraftClub(req, res, next) {
 
       if (Array.isArray(data.invitations)) {
         const seenEmails = new Set();
+        const posIdsToLookup = Array.from(
+          new Set(
+            data.invitations.flatMap((i) => (Array.isArray(i.intendedPositionIds) ? i.intendedPositionIds : []))
+          )
+        );
+        const posLookup = posIdsToLookup.length
+          ? await ClubPosition.find({ _id: { $in: posIdsToLookup }, clubId: club._id })
+              .select('name')
+              .session(session)
+              .lean()
+          : [];
+        const posNameMap = new Map(posLookup.map((p) => [p._id.toString(), p.name]));
+
         for (const invItem of data.invitations) {
           const emailLower = invItem.email.toLowerCase().trim();
           if (seenEmails.has(emailLower)) continue;
@@ -677,10 +691,31 @@ export async function activateDraftClub(req, res, next) {
                 message: invItem.message || '',
                 status: 'PENDING',
                 expiresAt,
+                lastSentAt: new Date(),
               },
             ],
             { session }
           );
+
+          await enqueueEmail({
+            recipient: emailLower,
+            template: 'CLUB_INVITATION',
+            payload: {
+              clubName: club.name,
+              inviterName: req.user.fullName,
+              positionNames: (invItem.intendedPositionIds || [])
+                .map((id) => posNameMap.get(String(id)))
+                .filter(Boolean),
+              message: invItem.message || '',
+              token: rawToken,
+              expiresAt: expiresAt.toISOString(),
+            },
+            campusId: club.campusId || null,
+            clubId: club._id,
+            userId: req.user._id,
+            session,
+          });
+
           createdInvitations.push({
             _id: invDoc._id,
             email: invDoc.email,
@@ -707,6 +742,10 @@ export async function activateDraftClub(req, res, next) {
         { session }
       );
     });
+
+    if (createdInvitations.length > 0) {
+      await dispatchOutboxBatch({ limit: createdInvitations.length + 2 });
+    }
 
     return res.json({
       success: true,

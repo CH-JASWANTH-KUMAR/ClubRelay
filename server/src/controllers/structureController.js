@@ -24,6 +24,7 @@ import {
   withSerializableTransaction,
 } from '../services/membershipService.js';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
+import { dispatchOutboxBatch, enqueueEmail } from '../services/emailService.js';
 
 const departmentSchema = z
   .object({
@@ -691,29 +692,69 @@ export async function createClubInvitation(req, res, next) {
 
     const rawToken = generateRawToken();
     const expiresAt = new Date(Date.now() + data.expiresInDays * 24 * 60 * 60 * 1000);
+    const now = new Date();
 
-    const invitation = await ClubInvitation.create({
-      campusId: req.club.campusId || null,
-      clubId: req.club._id,
-      invitedById: req.user._id,
-      email: emailLower,
-      tokenHash: hashInvitationToken(rawToken),
-      intendedPositionIds: validPositions.map((p) => p._id),
-      academicTermId: data.academicTermId || req.club.activeTermId || null,
-      message: data.message || '',
-      status: 'PENDING',
-      expiresAt,
+    const invitation = await withSerializableTransaction(async (session) => {
+      const [createdInv] = await ClubInvitation.create(
+        [
+          {
+            campusId: req.club.campusId || null,
+            clubId: req.club._id,
+            invitedById: req.user._id,
+            email: emailLower,
+            tokenHash: hashInvitationToken(rawToken),
+            intendedPositionIds: validPositions.map((p) => p._id),
+            academicTermId: data.academicTermId || req.club.activeTermId || null,
+            message: data.message || '',
+            status: 'PENDING',
+            expiresAt,
+            lastSentAt: now,
+          },
+        ],
+        { session }
+      );
+
+      await enqueueEmail({
+        recipient: emailLower,
+        template: 'CLUB_INVITATION',
+        payload: {
+          clubName: req.club.name,
+          inviterName: req.user.fullName,
+          positionNames: validPositions.map((p) => p.name),
+          message: data.message || '',
+          token: rawToken,
+          expiresAt: expiresAt.toISOString(),
+        },
+        campusId: req.club.campusId || null,
+        clubId: req.club._id,
+        userId: req.user._id,
+        session,
+      });
+
+      await AuditLog.create(
+        [
+          {
+            campusId: req.club.campusId || null,
+            clubId: req.club._id,
+            actorId: req.user._id,
+            action: 'INVITATION_CREATED',
+            targetType: 'ClubInvitation',
+            targetId: createdInv._id,
+            metadata: { positionCount: validPositions.length },
+          },
+        ],
+        { session }
+      );
+
+      return createdInv;
     });
 
-    await AuditLog.create({
-      campusId: req.club.campusId || null,
-      clubId: req.club._id,
-      actorId: req.user._id,
-      action: 'INVITATION_CREATED',
-      targetType: 'ClubInvitation',
-      targetId: invitation._id,
-      metadata: { positionCount: validPositions.length },
-    });
+    const dispatchResults = await dispatchOutboxBatch({ limit: 5 });
+    const deliveryStatus = dispatchResults.some((r) => r.status === 'SENT')
+      ? 'SENT'
+      : dispatchResults.some((r) => r.status === 'FAILED')
+      ? 'FAILED'
+      : 'QUEUED';
 
     return res.status(201).json({
       success: true,
@@ -725,7 +766,8 @@ export async function createClubInvitation(req, res, next) {
           expiresAt: invitation.expiresAt,
           intendedPositions: validPositions,
         },
-        // Returned once on creation so admin can share invite link securely
+        deliveryStatus,
+        // Returned once on creation so admin can share invite link securely if needed
         inviteToken: rawToken,
         inviteUrl: `/invitations/accept?token=${rawToken}`,
       },
@@ -779,6 +821,138 @@ export async function revokeClubInvitation(req, res, next) {
       data: { invitation },
     });
   } catch (err) {
+    next(err);
+  }
+}
+
+export async function resendClubInvitation(req, res, next) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.invId)) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'INVITATION_NOT_FOUND', message: 'Invitation not found.' },
+      });
+    }
+
+    const now = new Date();
+    const cooldownCutoff = new Date(now.getTime() - 60 * 1000);
+    const nextToken = generateRawToken();
+    const nextHash = hashInvitationToken(nextToken);
+    const nextExpiry = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    const updatedInvite = await withSerializableTransaction(async (session) => {
+      const existing = await ClubInvitation.findOne({
+        _id: req.params.invId,
+        clubId: req.club._id,
+      })
+        .populate('intendedPositionIds', 'name')
+        .session(session);
+
+      if (!existing) {
+        const err = new Error('Invitation not found in this organization.');
+        err.statusCode = 404;
+        err.code = 'INVITATION_NOT_FOUND';
+        throw err;
+      }
+
+      if (existing.status !== 'PENDING') {
+        const err = new Error(`Cannot resend invitation with status "${existing.status}".`);
+        err.statusCode = 409;
+        err.code = 'INVITATION_NOT_PENDING';
+        throw err;
+      }
+
+      if (existing.lastSentAt && existing.lastSentAt > cooldownCutoff) {
+        const err = new Error('Please wait at least 60 seconds before resending this invitation.');
+        err.statusCode = 429;
+        err.code = 'INVITATION_RESEND_COOLDOWN';
+        throw err;
+      }
+
+      const claimed = await ClubInvitation.findOneAndUpdate(
+        {
+          _id: existing._id,
+          clubId: req.club._id,
+          status: 'PENDING',
+          $or: [{ lastSentAt: null }, { lastSentAt: { $lte: cooldownCutoff } }],
+        },
+        {
+          $set: {
+            tokenHash: nextHash,
+            expiresAt: nextExpiry,
+            lastSentAt: now,
+          },
+          $inc: { resendCount: 1 },
+        },
+        { new: true, session }
+      ).select('-tokenHash');
+
+      if (!claimed) {
+        const err = new Error('Invitation was recently updated concurrently; please try again shortly.');
+        err.statusCode = 409;
+        err.code = 'INVITATION_RESEND_CONFLICT';
+        throw err;
+      }
+
+      await enqueueEmail({
+        recipient: existing.email,
+        template: 'INVITATION_REMINDER',
+        payload: {
+          clubName: req.club.name,
+          inviterName: req.user.fullName,
+          positionNames: (existing.intendedPositionIds || []).map((p) => p.name).filter(Boolean),
+          message: existing.message || '',
+          token: nextToken,
+          expiresAt: nextExpiry.toISOString(),
+        },
+        campusId: req.club.campusId || null,
+        clubId: req.club._id,
+        userId: req.user._id,
+        session,
+      });
+
+      await AuditLog.create(
+        [
+          {
+            campusId: req.club.campusId || null,
+            clubId: req.club._id,
+            actorId: req.user._id,
+            action: 'INVITATION_RESENT',
+            targetType: 'ClubInvitation',
+            targetId: claimed._id,
+            metadata: { resendCount: claimed.resendCount },
+          },
+        ],
+        { session }
+      );
+
+      return claimed;
+    });
+
+    const dispatchResults = await dispatchOutboxBatch({ limit: 5 });
+    const deliveryStatus = dispatchResults.some((r) => r.status === 'SENT')
+      ? 'SENT'
+      : dispatchResults.some((r) => r.status === 'FAILED')
+      ? 'FAILED'
+      : 'QUEUED';
+
+    return res.json({
+      success: true,
+      message: 'Invitation resent with a newly rotated token.',
+      data: {
+        invitation: updatedInvite,
+        deliveryStatus,
+        inviteToken: nextToken,
+        inviteUrl: `/invitations/accept?token=${nextToken}`,
+      },
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        error: { code: err.code || 'INVITATION_RESEND_ERROR', message: err.message },
+      });
+    }
     next(err);
   }
 }
@@ -1183,6 +1357,84 @@ export async function reviewJoinRequest(req, res, next) {
         error: { code: err.code || 'JOIN_REVIEW_ERROR', message: err.message },
       });
     }
+    next(err);
+  }
+}
+
+export async function withdrawJoinRequest(req, res, next) {
+  try {
+    const { requestId, clubId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(requestId)) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'JOIN_REQUEST_NOT_FOUND', message: 'Join request not found.' },
+      });
+    }
+
+    const scopeQuery = {
+      _id: requestId,
+      ...(clubId && mongoose.Types.ObjectId.isValid(clubId) ? { clubId } : {}),
+    };
+
+    const existing = await ClubJoinRequest.findOne(scopeQuery).select('userId status clubId campusId');
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'JOIN_REQUEST_NOT_FOUND', message: 'Join request not found.' },
+      });
+    }
+
+    if (existing.userId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_JOIN_REQUEST_WITHDRAW',
+          message: 'You can only withdraw your own join requests.',
+        },
+      });
+    }
+
+    const now = new Date();
+    const withdrawn = await ClubJoinRequest.findOneAndUpdate(
+      {
+        _id: existing._id,
+        userId: req.user._id,
+        status: 'PENDING',
+      },
+      {
+        $set: {
+          status: 'WITHDRAWN',
+          withdrawnAt: now,
+        },
+      },
+      { new: true }
+    );
+
+    if (!withdrawn) {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'JOIN_REQUEST_ALREADY_PROCESSED',
+          message: 'This join request has already been processed or withdrawn.',
+        },
+      });
+    }
+
+    await AuditLog.create({
+      campusId: existing.campusId || null,
+      clubId: existing.clubId,
+      actorId: req.user._id,
+      action: 'JOIN_REQUEST_WITHDRAWN',
+      targetType: 'ClubJoinRequest',
+      targetId: withdrawn._id,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Join request withdrawn cleanly.',
+      data: { joinRequest: withdrawn },
+    });
+  } catch (err) {
     next(err);
   }
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/testRequest.js';
+import { getSentMockEmails } from '../services/emailService.js';
 import express from 'express';
 import mongoose from 'mongoose';
 import app, { resolveTrustProxySetting } from '../app.js';
@@ -782,6 +783,12 @@ describe('Package 1 Security, Tenant Isolation & Custom RBAC Hardening', () => {
         accountType: 'PERSONAL',
       });
       expect(reg2.status).toBe(201);
+      const sentVerify2 = getSentMockEmails()
+        .reverse()
+        .find((m) => m.to === 'solo2@personal.test' && m.template === 'VERIFY_EMAIL');
+      const tokMatch2 = sentVerify2?.text?.match(/token=([a-f0-9]+)/);
+      expect(tokMatch2?.[1]).toBeTruthy();
+      await request(app).post('/api/v1/auth/verify-email').send({ token: tokMatch2[1] });
       const personal2Cookie = await loginAs('solo2@personal.test');
 
       const indep2Draft = await request(app)

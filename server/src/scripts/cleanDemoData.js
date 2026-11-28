@@ -26,6 +26,7 @@ import {
   AuditLog,
   Attachment,
   FederatedIdentity,
+  EmailOutbox,
 } from '../models/index.js';
 
 /**
@@ -222,6 +223,11 @@ export async function cleanDemoData({
   });
   const demoAttachmentIds = demoAttachments.map((a) => a._id);
 
+  const demoOutbox = await EmailOutbox.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }, { userId: { $in: demoUserIds } }],
+  });
+  const demoOutboxIds = demoOutbox.map((o) => o._id);
+
   const sampleFormat = (docs) => docs.slice(0, 3).map((d) => String(d._id)).join(', ');
 
   const recordSummary = [
@@ -247,6 +253,7 @@ export async function cleanDemoData({
     { name: 'Decisions', count: demoDecisions.length, sample: sampleFormat(demoDecisions) },
     { name: 'Handovers', count: demoHandovers.length, sample: sampleFormat(demoHandovers) },
     { name: 'Notifications', count: demoNotifications.length, sample: sampleFormat(demoNotifications) },
+    { name: 'EmailOutbox', count: demoOutbox.length, sample: sampleFormat(demoOutbox) },
     { name: 'AuditLogs', count: demoAuditLogs.length, sample: sampleFormat(demoAuditLogs) },
     { name: 'Attachments', count: demoAttachments.length, sample: sampleFormat(demoAttachments) },
   ];
@@ -278,6 +285,7 @@ export async function cleanDemoData({
     session = await mongoose.startSession();
     await session.withTransaction(async () => {
       // Delete in strict reverse dependency order to preserve referential integrity
+      await EmailOutbox.deleteMany({ _id: { $in: demoOutboxIds } }, { session });
       await AuditLog.deleteMany({ _id: { $in: demoAuditLogIds } }, { session });
       await Notification.deleteMany({ _id: { $in: demoNotificationIds } }, { session });
       await Attachment.deleteMany({ _id: { $in: demoAttachmentIds } }, { session });

@@ -2,7 +2,6 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import rateLimit from 'express-rate-limit';
 import { env } from './config/env.js';
 
 import authRoutes from './routes/authRoutes.js';
@@ -20,7 +19,19 @@ import notificationRoutes from './routes/notificationRoutes.js';
 import onboardingRoutes from './routes/onboardingRoutes.js';
 import governanceRoutes from './routes/governanceRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
+import internalRoutes from './routes/internalRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { createCsrfMiddleware, getAllowedOrigins } from './middleware/csrf.js';
+import {
+  authLoginLimiter,
+  registerLimiter,
+  forgotPasswordLimiter,
+  resetPasswordLimiter,
+  verificationResendLimiter,
+  invitationResendLimiter,
+  invitationAcceptLimiter,
+  campusResolveLimiter,
+} from './middleware/rateLimiters.js';
 
 const app = express();
 
@@ -29,7 +40,11 @@ const app = express();
  * client IPs cleanly behind a single reverse proxy (e.g. Vercel / Nginx) without
  * blindly trusting spoofed client X-Forwarded-For chains (never sets `true`).
  */
-export function resolveTrustProxySetting(nodeEnv = env.NODE_ENV, rawTrustProxy = env.TRUST_PROXY, isVercel = Boolean(process.env.VERCEL)) {
+export function resolveTrustProxySetting(
+  nodeEnv = env.NODE_ENV,
+  rawTrustProxy = env.TRUST_PROXY,
+  isVercel = Boolean(process.env.VERCEL)
+) {
   if (typeof rawTrustProxy === 'string' && rawTrustProxy.trim().length > 0) {
     const val = rawTrustProxy.trim().toLowerCase();
     if (val === 'false' || val === '0' || val === 'off') return false;
@@ -55,30 +70,19 @@ app.use(
   })
 );
 
-// Explicit CORS Origin Allowlist
-const rawOrigins = (env.CLIENT_ORIGIN || '').split(',').map((o) => o.trim()).filter(Boolean);
-const devOrigins = [
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-];
-const allowedOrigins = new Set(
-  env.NODE_ENV === 'production'
-    ? rawOrigins
-    : [...rawOrigins, ...devOrigins]
-);
+const allowedOrigins = getAllowedOrigins();
 
 app.use(
   cors({
     origin: (origin, callback) => {
       // Allow non-browser requests (like server-to-server, curl, tests) where origin is undefined
-      if (!origin || allowedOrigins.has(origin)) {
+      if (!origin || allowedOrigins.has(origin.replace(/\/+$/, ''))) {
         return callback(null, true);
       }
       return callback(new Error(`Origin ${origin} not permitted by ClubRelay CORS policy`));
     },
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Email-Worker-Secret'],
   })
 );
 
@@ -86,66 +90,36 @@ app.use(cookieParser());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Rate Limiters
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30, // 30 attempts per IP per window
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: {
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Too many authentication attempts. Please try again in 15 minutes.',
-    },
-  },
-  skip: () => env.NODE_ENV === 'test', // avoid test suite throttling
-});
-
-const registerLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 10, // stricter limit for registration attempts per IP per window
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: {
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Too many registration attempts. Please try again later.',
-    },
-  },
-  skip: () => env.NODE_ENV === 'test',
-});
-
-const resolveLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: {
-      code: 'TOO_MANY_REQUESTS',
-      message: 'Too many domain lookup requests. Please slow down.',
-    },
-  },
-  skip: () => env.NODE_ENV === 'test',
-});
+// Global Origin + Signed Double-Submit CSRF protection for state-changing browser routes
+app.use(createCsrfMiddleware());
 
 // Health Check
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', service: 'ClubRelay API', environment: env.NODE_ENV, timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    service: 'ClubRelay API',
+    environment: env.NODE_ENV,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // Database-backed Health Check
 app.use('/api/v1/health', healthRoutes);
 
-// Mount Rate-Limited Auth & Campus Resolution Endpoints
-app.use('/api/v1/auth/login', authLimiter);
+// Internal operational worker routes (protected via shared worker secret)
+app.use('/api/v1/internal', internalRoutes);
+
+// Targeted Privacy-Preserving Rate Limiters
+app.use('/api/v1/auth/login', authLoginLimiter);
 app.use('/api/v1/auth/register', registerLimiter);
-app.use('/api/v1/auth/google', authLimiter);
-app.use('/api/v1/auth/github', authLimiter);
-app.use('/api/v1/campuses/resolve', resolveLimiter);
+app.use('/api/v1/auth/forgot-password', forgotPasswordLimiter);
+app.use('/api/v1/auth/reset-password', resetPasswordLimiter);
+app.use('/api/v1/auth/resend-verification', verificationResendLimiter);
+app.use('/api/v1/auth/google', authLoginLimiter);
+app.use('/api/v1/auth/github', authLoginLimiter);
+app.use('/api/v1/invitations/accept', invitationAcceptLimiter);
+app.use('/api/v1/clubs/:clubId/invitations/:invId/resend', invitationResendLimiter);
+app.use('/api/v1/campuses/resolve', campusResolveLimiter);
 
 // Mount API v1 Endpoints
 app.use('/api/v1/auth', authRoutes);

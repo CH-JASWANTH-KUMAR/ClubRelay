@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
@@ -51,14 +52,10 @@ export function Onboarding() {
   const loadSummary = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/v1/onboarding/summary', { credentials: 'include' });
-      if (res.ok) {
-        const json = await res.json();
-        setSummary(json.data);
-        setDiscoverResults(json.data.campusOrganizations || []);
-      }
-    } catch (err) {
-      console.error(err);
+      const json = await apiClient.get('/api/v1/onboarding/summary');
+      setSummary(json.data);
+      setDiscoverResults(json.data?.campusOrganizations || []);
+    } catch {
       addToast('Could not load onboarding workspace options.', 'error');
     } finally {
       setLoading(false);
@@ -76,15 +73,10 @@ export function Onboarding() {
       if (catVal && catVal !== 'ALL') params.set('category', catVal);
       if (codeVal.trim()) params.set('joinCode', codeVal.trim().toUpperCase());
 
-      const res = await fetch(`/api/v1/onboarding/discover?${params.toString()}`, {
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const json = await res.json();
-        setDiscoverResults(json.data.organizations || []);
-      }
-    } catch (err) {
-      console.error(err);
+      const json = await apiClient.get(`/api/v1/onboarding/discover?${params.toString()}`);
+      setDiscoverResults(json.data?.organizations || []);
+    } catch {
+      // Ignore transient discovery search failures
     }
   };
 
@@ -97,14 +89,9 @@ export function Onboarding() {
   const handleSubmitJoin = async (club, customMessage = '') => {
     setSubmittingAction(true);
     try {
-      const res = await fetch(`/api/v1/clubs/${club._id}/join-requests`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: customMessage }),
+      const json = await apiClient.post(`/api/v1/clubs/${club._id}/join-requests`, {
+        message: customMessage,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Unable to submit join request.');
 
       addToast(json.message || 'Submitted!', 'success');
       setSelectedJoinClub(null);
@@ -117,7 +104,7 @@ export function Onboarding() {
         loadSummary();
       }
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Unable to submit join request.'), 'error');
     } finally {
       setSubmittingAction(false);
     }
@@ -130,14 +117,10 @@ export function Onboarding() {
         ? new URLSearchParams(token.split('?')[1]).get('token')
         : token?.trim();
 
-      const res = await fetch('/api/v1/invitations/accept', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(invitationId ? { invitationId } : { token: rawToken }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Unable to accept invitation.');
+      const json = await apiClient.post(
+        '/api/v1/invitations/accept',
+        invitationId ? { invitationId } : { token: rawToken }
+      );
 
       addToast(json.message, 'success');
       setTokenInput('');
@@ -147,7 +130,45 @@ export function Onboarding() {
         navigate(`/clubs/${json.data.club._id}`);
       }
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Unable to accept invitation.'), 'error');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const handleDeclineInvitation = async ({ invitationId, token }) => {
+    setSubmittingAction(true);
+    try {
+      const rawToken = token?.includes('token=')
+        ? new URLSearchParams(token.split('?')[1]).get('token')
+        : token?.trim();
+
+      const json = await apiClient.post(
+        '/api/v1/invitations/decline',
+        invitationId ? { invitationId } : { token: rawToken }
+      );
+      addToast(json?.message || 'Invitation declined.', 'info');
+      await refreshUser();
+      loadSummary();
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Unable to decline invitation.'), 'error');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const handleWithdrawJoinRequest = async (reqItem) => {
+    const clubTargetId = reqItem.clubId?._id || reqItem.clubId;
+    setSubmittingAction(true);
+    try {
+      const url = clubTargetId
+        ? `/api/v1/clubs/${clubTargetId}/join-requests/${reqItem._id}/withdraw`
+        : `/api/v1/join-requests/${reqItem._id}/withdraw`;
+      const json = await apiClient.post(url, {});
+      addToast(json?.message || 'Join request withdrawn.', 'info');
+      loadSummary();
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Unable to withdraw join request.'), 'error');
     } finally {
       setSubmittingAction(false);
     }
@@ -157,19 +178,12 @@ export function Onboarding() {
     e.preventDefault();
     setSubmittingAction(true);
     try {
-      const res = await fetch('/api/v1/onboarding/campus-request', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(campusReqForm),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Could not submit campus request.');
+      await apiClient.post('/api/v1/onboarding/campus-request', campusReqForm);
       addToast('Campus setup request submitted!', 'success');
       setShowCampusRequestModal(false);
       loadSummary();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Could not submit campus request.'), 'error');
     } finally {
       setSubmittingAction(false);
     }
@@ -292,13 +306,23 @@ export function Onboarding() {
                       : ''}
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  disabled={submittingAction}
-                  onClick={() => handleAcceptInvitation({ invitationId: inv._id })}
-                >
-                  Accept Invitation
-                </Button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={submittingAction}
+                    onClick={() => handleDeclineInvitation({ invitationId: inv._id })}
+                  >
+                    Decline
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={submittingAction}
+                    onClick={() => handleAcceptInvitation({ invitationId: inv._id })}
+                  >
+                    Accept Invitation
+                  </Button>
+                </div>
               </div>
             ))}
           </div>
@@ -508,19 +532,30 @@ export function Onboarding() {
         {myRequests.length > 0 && (
           <div className="pt-3 border-t border-border flex flex-wrap items-center gap-2 text-xs text-mutedSlate">
             <span className="font-semibold text-ink">Your join requests:</span>
-            {myRequests.map((req) => (
-              <Badge
-                key={req._id}
-                variant={
-                  req.status === 'APPROVED'
-                    ? 'approved'
-                    : req.status === 'REJECTED'
-                    ? 'urgent'
-                    : 'proposed'
-                }
-              >
-                {req.clubId?.name || 'Organization'}: {req.status}
-              </Badge>
+            {myRequests.map((reqItem) => (
+              <span key={reqItem._id} className="inline-flex items-center gap-1.5">
+                <Badge
+                  variant={
+                    reqItem.status === 'APPROVED'
+                      ? 'approved'
+                      : reqItem.status === 'REJECTED'
+                      ? 'urgent'
+                      : 'proposed'
+                  }
+                >
+                  {reqItem.clubId?.name || 'Organization'}: {reqItem.status}
+                </Badge>
+                {reqItem.status === 'PENDING' && (
+                  <button
+                    type="button"
+                    disabled={submittingAction}
+                    onClick={() => handleWithdrawJoinRequest(reqItem)}
+                    className="text-[11px] font-semibold text-coral-700 hover:underline disabled:opacity-50"
+                  >
+                    Withdraw
+                  </button>
+                )}
+              </span>
             ))}
           </div>
         )}

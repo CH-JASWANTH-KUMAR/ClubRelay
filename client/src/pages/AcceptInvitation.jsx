@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { CheckCircle2, AlertCircle, Loader2, ArrowRight, Ticket } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Loader2, ArrowRight, Ticket, XCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Button } from '../components/ui/Button';
 import { BrandLockup } from '../components/brand/BrandLockup';
 
@@ -14,9 +15,10 @@ export function AcceptInvitation() {
 
   const initialToken = searchParams.get('token') || '';
   const [tokenInput, setTokenInput] = useState(initialToken);
-  const [status, setStatus] = useState('idle'); // idle | submitting | success | error
+  const [status, setStatus] = useState('idle'); // idle | submitting | declining | success | declined | error
   const [errorMessage, setErrorMessage] = useState('');
   const [acceptedResult, setAcceptedResult] = useState(null);
+  const [declinedMessage, setDeclinedMessage] = useState('');
 
   useEffect(() => {
     if (!authLoading && !user && initialToken) {
@@ -37,17 +39,7 @@ export function AcceptInvitation() {
     setStatus('submitting');
     setErrorMessage('');
     try {
-      const res = await fetch('/api/v1/invitations/accept', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: cleanToken }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json.error?.message || 'Unable to accept invitation.');
-      }
-
+      const json = await apiClient.post('/api/v1/invitations/accept', { token: cleanToken });
       setAcceptedResult(json.data);
       setStatus('success');
       if (json.data?.club) {
@@ -56,7 +48,29 @@ export function AcceptInvitation() {
       await refreshUser();
       addToast(`Joined ${json.data.club?.name || 'organization'}!`, 'success');
     } catch (err) {
-      setErrorMessage(err.message);
+      setErrorMessage(getApiErrorMessage(err, 'Unable to accept invitation.'));
+      setStatus('error');
+    }
+  };
+
+  const handleDecline = async () => {
+    const cleanToken = tokenInput.trim();
+    if (!cleanToken) {
+      setErrorMessage('Please provide the invitation token to decline.');
+      setStatus('error');
+      return;
+    }
+
+    setStatus('declining');
+    setErrorMessage('');
+    try {
+      const json = await apiClient.post('/api/v1/invitations/decline', { token: cleanToken });
+      setDeclinedMessage(json?.message || 'Invitation declined.');
+      setStatus('declined');
+      await refreshUser();
+      addToast(json?.message || 'Invitation declined.', 'info');
+    } catch (err) {
+      setErrorMessage(getApiErrorMessage(err, 'Unable to decline invitation.'));
       setStatus('error');
     }
   };
@@ -79,7 +93,20 @@ export function AcceptInvitation() {
         </div>
 
         <div className="rounded-2xl bg-surface border border-border shadow-card p-6 sm:p-8 space-y-5">
-          {status === 'success' && acceptedResult ? (
+          {status === 'declined' ? (
+            <div className="text-center space-y-4">
+              <div className="w-12 h-12 rounded-full bg-subtle text-mutedSlate flex items-center justify-center mx-auto">
+                <XCircle className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="font-heading text-xl font-extrabold text-ink">Invitation Declined</h1>
+                <p className="text-sm text-mutedSlate mt-1">{declinedMessage}</p>
+              </div>
+              <Button className="w-full" onClick={() => navigate('/onboarding')}>
+                Return to Onboarding Hub
+              </Button>
+            </div>
+          ) : status === 'success' && acceptedResult ? (
             <div className="text-center space-y-4">
               <div className="w-12 h-12 rounded-full bg-mint-50 text-mint-700 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-6 h-6" />
@@ -118,7 +145,10 @@ export function AcceptInvitation() {
               </div>
 
               {status === 'error' && errorMessage && (
-                <div className="flex items-start gap-2 p-3 rounded-lg bg-coral-50 border border-coral-200 text-xs text-coral-800">
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 p-3 rounded-lg bg-coral-50 border border-coral-200 text-xs text-coral-800"
+                >
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{errorMessage}</span>
                 </div>
@@ -138,16 +168,30 @@ export function AcceptInvitation() {
                 />
               </div>
 
-              <Button type="submit" className="w-full" disabled={status === 'submitting'}>
-                {status === 'submitting' ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
-                    <span>Verifying Invitation...</span>
-                  </>
-                ) : (
-                  'Verify & Join Organization'
-                )}
-              </Button>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button
+                  type="submit"
+                  className="flex-1"
+                  disabled={status === 'submitting' || status === 'declining'}
+                >
+                  {status === 'submitting' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
+                      <span>Verifying...</span>
+                    </>
+                  ) : (
+                    'Verify & Join Organization'
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={status === 'submitting' || status === 'declining'}
+                  onClick={handleDecline}
+                >
+                  {status === 'declining' ? 'Declining...' : 'Decline Invitation'}
+                </Button>
+              </div>
 
               <div className="text-center pt-1">
                 <Link to="/onboarding" className="text-xs font-semibold text-brand-600 hover:underline">
@@ -162,3 +206,4 @@ export function AcceptInvitation() {
   );
 }
 
+export default AcceptInvitation;

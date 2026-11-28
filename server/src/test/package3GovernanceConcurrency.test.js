@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/testRequest.js';
 import mongoose from 'mongoose';
 import app from '../app.js';
 import { connectDB, disconnectDB } from '../config/db.js';

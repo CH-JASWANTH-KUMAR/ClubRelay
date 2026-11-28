@@ -46,6 +46,12 @@ export function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile
       badge: 'Tasks',
       show: memberships.length > 0 || isCampusAdmin || isFaculty,
     },
+    {
+      to: '/account',
+      label: 'Account & Security',
+      icon: Settings,
+      show: true,
+    },
   ];
 
   const orgItems = [
