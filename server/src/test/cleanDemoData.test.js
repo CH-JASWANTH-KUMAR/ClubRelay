@@ -10,6 +10,12 @@ import {
   FederatedIdentity,
   AuditLog,
   AcademicTerm,
+  ClubMembership,
+  ClubPosition,
+  ClubPositionAssignment,
+  ClubInvitation,
+  ClubJoinRequest,
+  CampusRequest,
 } from '../models/index.js';
 import { cleanDemoData } from '../scripts/cleanDemoData.js';
 import { env } from '../config/env.js';
@@ -28,6 +34,12 @@ describe('Clean Demo Data Utility Suite', () => {
     await AuditLog.deleteMany({});
     await Attachment.deleteMany({});
     await FederatedIdentity.deleteMany({});
+    await ClubPositionAssignment.deleteMany({});
+    await ClubJoinRequest.deleteMany({});
+    await ClubInvitation.deleteMany({});
+    await ClubPosition.deleteMany({});
+    await ClubMembership.deleteMany({});
+    await CampusRequest.deleteMany({});
     await Event.deleteMany({});
     await Club.deleteMany({});
     await User.deleteMany({});
@@ -61,15 +73,18 @@ describe('Clean Demo Data Utility Suite', () => {
     const demoAttachment = await Attachment.create({
       campusId: demoCampus._id,
       clubId: demoClub._id,
-      uploaderId: demoUser._id,
-      fileName: 'test.pdf',
+      uploadedById: demoUser._id,
       originalName: 'test.pdf',
-      fileSize: 1024,
+      safeFileName: 'test.pdf',
+      sizeBytes: 1024,
       mimeType: 'application/pdf',
-      fileUrl: 'https://example.com/test.pdf',
-      fileKey: 'uploads/test.pdf',
-      relatedType: 'EVENT',
-      relatedId: demoClub._id,
+      storageProvider: 'mock',
+      bucket: 'clubrelay-local-mock',
+      objectKey: 'clubs/demo/event/test/uuid-test.pdf',
+      parentType: 'EVENT',
+      parentId: demoClub._id,
+      status: 'AVAILABLE',
+      scanStatus: 'NOT_REQUIRED',
     });
 
     const demoFederated = await FederatedIdentity.create({
@@ -235,15 +250,18 @@ describe('Clean Demo Data Utility Suite', () => {
     const demoAttachment = await Attachment.create({
       campusId: demoCampus._id,
       clubId: demoClub._id,
-      uploaderId: demoUser._id,
-      fileName: 'demo.pdf',
+      uploadedById: demoUser._id,
       originalName: 'demo.pdf',
-      fileSize: 2048,
+      safeFileName: 'demo.pdf',
+      sizeBytes: 2048,
       mimeType: 'application/pdf',
-      fileUrl: 'https://example.com/demo.pdf',
-      fileKey: 'uploads/demo.pdf',
-      relatedType: 'EVENT',
-      relatedId: demoClub._id,
+      storageProvider: 'mock',
+      bucket: 'clubrelay-local-mock',
+      objectKey: 'clubs/demo/event/live/uuid-demo.pdf',
+      parentType: 'EVENT',
+      parentId: demoClub._id,
+      status: 'AVAILABLE',
+      scanStatus: 'NOT_REQUIRED',
     });
 
     const demoFederated = await FederatedIdentity.create({
@@ -251,6 +269,46 @@ describe('Clean Demo Data Utility Suite', () => {
       provider: 'GITHUB',
       providerUserId: 'gh-demo-999',
       email: 'student@pcu.edu',
+    });
+
+    const demoClubMem = await ClubMembership.create({
+      campusId: demoCampus._id,
+      clubId: demoClub._id,
+      userId: demoUser._id,
+      status: 'ACTIVE',
+    });
+
+    const demoPos = await ClubPosition.create({
+      campusId: demoCampus._id,
+      clubId: demoClub._id,
+      name: 'Demo Lead',
+      slug: 'demo-lead',
+      permissions: ['events.view'],
+    });
+
+    const demoAssign = await ClubPositionAssignment.create({
+      campusId: demoCampus._id,
+      clubId: demoClub._id,
+      membershipId: demoClubMem._id,
+      userId: demoUser._id,
+      positionId: demoPos._id,
+      status: 'ACTIVE',
+    });
+
+    const demoJoinReq = await ClubJoinRequest.create({
+      campusId: demoCampus._id,
+      clubId: demoClub._id,
+      userId: demoUser._id,
+      status: 'PENDING',
+    });
+
+    const demoCampusReq = await CampusRequest.create({
+      userId: demoUser._id,
+      universityName: 'Demo Tech Institute',
+      domain: 'pcu.edu',
+      email: 'student@pcu.edu',
+      city: 'Seattle',
+      status: 'SUBMITTED',
     });
 
     const demoAudit = await AuditLog.create({
@@ -278,6 +336,11 @@ describe('Clean Demo Data Utility Suite', () => {
     expect(await Club.countDocuments({ _id: demoClub._id })).toBe(0);
     expect(await Attachment.countDocuments({ _id: demoAttachment._id })).toBe(0);
     expect(await FederatedIdentity.countDocuments({ _id: demoFederated._id })).toBe(0);
+    expect(await ClubPositionAssignment.countDocuments({ _id: demoAssign._id })).toBe(0);
+    expect(await ClubJoinRequest.countDocuments({ _id: demoJoinReq._id })).toBe(0);
+    expect(await ClubPosition.countDocuments({ _id: demoPos._id })).toBe(0);
+    expect(await ClubMembership.countDocuments({ _id: demoClubMem._id })).toBe(0);
+    expect(await CampusRequest.countDocuments({ _id: demoCampusReq._id })).toBe(0);
     expect(await AuditLog.countDocuments({ _id: demoAudit._id })).toBe(0);
 
     // 5. Verify Non-Demo Records are 100% PRESERVED

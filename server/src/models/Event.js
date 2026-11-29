@@ -20,6 +20,12 @@ const eventSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    projectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Project',
+      default: null,
+      index: true,
+    },
     leadOrganizerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -78,6 +84,19 @@ const eventSchema = new mongoose.Schema(
     actualAttendance: {
       type: Number,
       default: 0,
+    },
+    registrationConfig: {
+      enabled: { type: Boolean, default: false },
+      capacity: { type: Number, default: null, min: 0 },
+      waitlistEnabled: { type: Boolean, default: false },
+      allowCancellation: { type: Boolean, default: true },
+      registrationOpensAt: { type: Date, default: null },
+      registrationClosesAt: { type: Date, default: null },
+      audiencePolicy: {
+        type: String,
+        enum: ['CLUB_MEMBERS', 'CAMPUS_MEMBERS', 'PUBLIC'],
+        default: 'CLUB_MEMBERS',
+      },
     },
     tags: [{ type: String, trim: true }],
     retrospective: {

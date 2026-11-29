@@ -11,6 +11,8 @@ import {
   AuditLog,
   Notification,
 } from '../models/index.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
+import { applyTransactionalTaskRollover } from '../services/continuityService.js';
 
 export const HANDOVER_ROLE_MAP = {
   PRESIDENT: {
@@ -102,27 +104,54 @@ const updateSectionSchema = z
   })
   .strict();
 
+const acknowledgeHandoverSchema = z
+  .object({
+    reviewNotes: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+
+const completeHandoverSchema = z
+  .object({
+    rolloverDecisions: z
+      .array(
+        z
+          .object({
+            taskId: z.string().min(1),
+            action: z.enum(['REASSIGN_MANUAL', 'UNASSIGN', 'KEEP_OPEN']),
+            targetUserId: z.string().optional(),
+          })
+          .strict()
+      )
+      .optional(),
+  })
+  .strict();
+
 export async function listHandovers(req, res, next) {
   try {
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
     const isExecutiveOrAdmin =
-      req.user.campusRole === 'CAMPUS_ADMIN' ||
+      req.isCampusAdmin ||
       req.isWorkspaceOwner ||
       req.userCapabilities?.has('handover.manage_all') ||
-      ['PRESIDENT', 'SECRETARY'].includes(req.userClubRole) ||
-      (req.user.campusRole === 'FACULTY_COORDINATOR' &&
-        req.club?.facultyCoordinatorId &&
-        req.club.facultyCoordinatorId.toString() === req.user._id.toString());
+      req.userCapabilities?.has('handover.approve') ||
+      req.isAssignedFaculty;
 
-    const handovers = await Handover.find({
-      clubId: req.params.clubId,
-      campusId: req.club?.campusId || req.campusId || null,
-    })
-      .populate('outgoingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
-      .populate('incomingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
-      .populate('positionId', 'name description')
-      .populate('fromTermId', 'name isCurrent')
-      .populate('toTermId', 'name isCurrent')
-      .sort({ createdAt: -1 });
+    const filter = {
+      clubId: req.club._id,
+    };
+
+    const [handovers, total] = await Promise.all([
+      Handover.find(filter)
+        .populate('outgoingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
+        .populate('incomingLeaderId', isExecutiveOrAdmin ? 'fullName email avatarUrl department' : 'fullName avatarUrl')
+        .populate('positionId', 'name description')
+        .populate('fromTermId', 'name isCurrent')
+        .populate('toTermId', 'name isCurrent')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      Handover.countDocuments(filter),
+    ]);
 
     const sanitizedHandovers = handovers.map((h) => {
       const isParticipant =
@@ -160,7 +189,10 @@ export async function listHandovers(req, res, next) {
 
     return res.json({
       success: true,
-      data: { handovers: sanitizedHandovers },
+      data: {
+        handovers: sanitizedHandovers,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -182,12 +214,12 @@ export async function createHandover(req, res, next) {
       });
     }
 
-    const clubCampusId = req.club?.campusId || req.campusId || null;
+    const clubCampusId = req.club?.campusId || null;
 
-    // Validate both academic terms belong to the requesting user's campus (or independent club)
+    // Validate both academic terms belong to this organization or its campus (when campus-affiliated)
     const termFilter = clubCampusId
-      ? { $or: [{ campusId: clubCampusId, clubId: null }, { clubId: req.params.clubId }] }
-      : { clubId: req.params.clubId };
+      ? { $or: [{ campusId: clubCampusId, clubId: null }, { clubId: req.club._id }] }
+      : { clubId: req.club._id };
 
     const [fromTerm, toTerm] = await Promise.all([
       AcademicTerm.findOne({ _id: data.fromTermId, ...termFilter }),
@@ -208,7 +240,7 @@ export async function createHandover(req, res, next) {
     if (data.positionId) {
       const position = await ClubPosition.findOne({
         _id: data.positionId,
-        clubId: req.params.clubId,
+        clubId: req.club._id,
         isActive: true,
       });
       if (!position) {
@@ -219,7 +251,7 @@ export async function createHandover(req, res, next) {
       }
 
       const canNominateOther =
-        req.user.campusRole === 'CAMPUS_ADMIN' ||
+        req.isCampusAdmin ||
         req.isWorkspaceOwner ||
         req.userCapabilities?.has('handover.manage_all');
 
@@ -235,8 +267,8 @@ export async function createHandover(req, res, next) {
           });
         }
         outgoingUser = await User.findOne({
-          ...(clubCampusId ? { campusId: clubCampusId } : {}),
           email: data.outgoingLeaderEmail.toLowerCase(),
+          isActive: true,
         });
         if (!outgoingUser) {
           return res.status(404).json({
@@ -247,8 +279,8 @@ export async function createHandover(req, res, next) {
       }
 
       const incomingUser = await User.findOne({
-        ...(clubCampusId ? { campusId: clubCampusId } : {}),
         email: data.incomingLeaderEmail.toLowerCase(),
+        isActive: true,
       });
       if (!incomingUser) {
         return res.status(404).json({
@@ -265,13 +297,13 @@ export async function createHandover(req, res, next) {
 
       const [outgoingAssignment, incomingMember] = await Promise.all([
         ClubPositionAssignment.findOne({
-          clubId: req.params.clubId,
+          clubId: req.club._id,
           userId: outgoingUser._id,
           positionId: position._id,
           status: 'ACTIVE',
         }),
         ClubMembership.findOne({
-          clubId: req.params.clubId,
+          clubId: req.club._id,
           userId: incomingUser._id,
           status: 'ACTIVE',
         }),
@@ -530,8 +562,7 @@ export async function getHandover(req, res, next) {
   try {
     const handover = await Handover.findOne({
       _id: req.params.id,
-      clubId: req.params.clubId,
-      campusId: req.club?.campusId || req.campusId || null,
+      clubId: req.club._id,
     })
       .populate('outgoingLeaderId', 'fullName email avatarUrl department phone')
       .populate('incomingLeaderId', 'fullName email avatarUrl department phone')
@@ -550,17 +581,15 @@ export async function getHandover(req, res, next) {
 
     const isOutgoingLeader = handover.outgoingLeaderId?._id?.toString() === req.user._id.toString();
     const isIncomingLeader = handover.incomingLeaderId?._id?.toString() === req.user._id.toString();
-    const isPresident = req.userClubRole === 'PRESIDENT';
     const isCoordinator =
-      req.isWorkspaceOwner || req.userCapabilities?.has('handover.manage_all');
-    const isCampusAdmin = req.user.campusRole === 'CAMPUS_ADMIN';
-    const isAssignedFaculty =
-      req.user.campusRole === 'FACULTY_COORDINATOR' &&
-      req.club?.facultyCoordinatorId &&
-      req.club.facultyCoordinatorId.toString() === req.user._id.toString();
+      req.isWorkspaceOwner ||
+      req.userCapabilities?.has('handover.manage_all') ||
+      req.userCapabilities?.has('handover.approve');
+    const isCampusAdmin = Boolean(req.isCampusAdmin);
+    const isAssignedFaculty = Boolean(req.isAssignedFaculty);
 
     // General members or non-participating core members cannot access private handover details
-    if (!isOutgoingLeader && !isIncomingLeader && !isPresident && !isCoordinator && !isCampusAdmin && !isAssignedFaculty) {
+    if (!isOutgoingLeader && !isIncomingLeader && !isCoordinator && !isCampusAdmin && !isAssignedFaculty) {
       return res.status(403).json({
         success: false,
         error: {
@@ -604,11 +633,11 @@ export async function getHandover(req, res, next) {
 export async function updateHandoverSection(req, res, next) {
   try {
     const data = updateSectionSchema.parse(req.body);
+    const clubCampusId = req.club?.campusId || null;
 
     const handover = await Handover.findOne({
       _id: req.params.id,
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
     });
 
     if (!handover) {
@@ -629,20 +658,18 @@ export async function updateHandoverSection(req, res, next) {
       });
     }
 
-    // RBAC: Only authorized outgoing officer or current President can edit sections
+    // RBAC: Only outgoing officer, handover coordinator, workspace owner, or campus admin can edit sections
     const isOutgoingLeader = handover.outgoingLeaderId.toString() === req.user._id.toString();
-    const isPresident =
-      req.userClubRole === 'PRESIDENT' ||
-      req.isWorkspaceOwner ||
-      req.userCapabilities?.has('handover.manage_all');
-    const isCampusAdmin = req.user.campusRole === 'CAMPUS_ADMIN';
+    const isCoordinator =
+      req.isWorkspaceOwner || Boolean(req.userCapabilities?.has('handover.manage_all'));
+    const isCampusAdmin = Boolean(req.isCampusAdmin);
 
-    if (!isOutgoingLeader && !isPresident && !isCampusAdmin) {
+    if (!isOutgoingLeader && !isCoordinator && !isCampusAdmin) {
       return res.status(403).json({
         success: false,
         error: {
           code: 'FORBIDDEN_SECTION_EDIT',
-          message: 'Only the outgoing officer or club president can edit handover sections.',
+          message: 'Only the outgoing officer or authorized handover coordinators can edit handover sections.',
         },
       });
     }
@@ -668,8 +695,8 @@ export async function updateHandoverSection(req, res, next) {
     await handover.save();
 
     await AuditLog.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: req.club._id,
       actorId: req.user._id,
       action: 'HANDOVER_SECTION_UPDATED',
       targetType: 'Handover',
@@ -689,12 +716,12 @@ export async function updateHandoverSection(req, res, next) {
 
 export async function acknowledgeHandover(req, res, next) {
   try {
-    const { reviewNotes } = req.body;
+    const { reviewNotes } = acknowledgeHandoverSchema.parse(req.body || {});
+    const clubCampusId = req.club?.campusId || null;
 
     const handover = await Handover.findOne({
       _id: req.params.id,
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
     });
 
     if (!handover) {
@@ -732,11 +759,11 @@ export async function acknowledgeHandover(req, res, next) {
 
     handover.status = 'ACKNOWLEDGED';
     handover.acknowledgedAt = new Date();
-    if (reviewNotes) handover.reviewNotes = reviewNotes;
+    if (reviewNotes !== undefined) handover.reviewNotes = reviewNotes;
     await handover.save();
 
     await Notification.create({
-      campusId: req.campusId,
+      campusId: clubCampusId,
       userId: handover.outgoingLeaderId,
       title: 'Handover Package Formally Acknowledged',
       message: `The incoming leader has reviewed and signed off on the transition package.`,
@@ -745,8 +772,8 @@ export async function acknowledgeHandover(req, res, next) {
     });
 
     await AuditLog.create({
-      campusId: req.campusId,
-      clubId: req.params.clubId,
+      campusId: clubCampusId,
+      clubId: req.club._id,
       actorId: req.user._id,
       action: 'HANDOVER_ACKNOWLEDGED',
       targetType: 'Handover',
@@ -765,10 +792,12 @@ export async function acknowledgeHandover(req, res, next) {
 
 export async function completeHandover(req, res, next) {
   try {
+    const completionOptions = completeHandoverSchema.parse(req.body || {});
+    const clubCampusId = req.club?.campusId || null;
+
     const handover = await Handover.findOne({
       _id: req.params.id,
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
     });
 
     if (!handover) {
@@ -825,19 +854,16 @@ export async function completeHandover(req, res, next) {
 
     // Authorization: Only outgoing leader, workspace owner, handover approver, or campus admin can finalize transfer
     const isOutgoingLeader = handover.outgoingLeaderId.toString() === req.user._id.toString();
-    const isCampusAdmin = req.user.campusRole === 'CAMPUS_ADMIN';
-    const isPresident =
-      req.userClubRole === 'PRESIDENT' ||
-      req.isWorkspaceOwner ||
-      req.userCapabilities?.has('handover.approve') ||
-      req.userCapabilities?.has('handover.manage_all');
+    const isCampusAdmin = Boolean(req.isCampusAdmin);
+    const canApproveHandover =
+      req.isWorkspaceOwner || Boolean(req.userCapabilities?.has('handover.approve'));
 
-    if (!isOutgoingLeader && !isCampusAdmin && !isPresident) {
+    if (!isOutgoingLeader && !isCampusAdmin && !canApproveHandover) {
       return res.status(403).json({
         success: false,
         error: {
           code: 'FORBIDDEN_HANDOVER_COMPLETE',
-          message: 'Only the outgoing officer, club president, or campus administrator can execute the final role transfer.',
+          message: 'Only the outgoing officer, handover approver, workspace owner, or campus administrator can execute the final transfer.',
         },
       });
     }
@@ -847,14 +873,11 @@ export async function completeHandover(req, res, next) {
     session.startTransaction();
 
     try {
-      const clubCampusId = req.club?.campusId || req.campusId || null;
-
       // Concurrency guard: atomically lock and transition handover status only if currently ACKNOWLEDGED
       const updatedHandover = await Handover.findOneAndUpdate(
         {
           _id: handover._id,
-          clubId: req.params.clubId,
-          campusId: clubCampusId,
+          clubId: req.club._id,
           status: 'ACKNOWLEDGED',
         },
         {
@@ -885,6 +908,35 @@ export async function completeHandover(req, res, next) {
       // Custom Position Handover Transition
       if (handover.positionId) {
         const now = new Date();
+        if (String(handover.outgoingLeaderId) === String(handover.incomingLeaderId)) {
+          await session.abortTransaction();
+          await session.endSession();
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_HANDOVER_PARTICIPANTS',
+              message: 'Outgoing and incoming position holders must be distinct users.',
+            },
+          });
+        }
+
+        const activePosition = await ClubPosition.findOne({
+          _id: handover.positionId,
+          clubId: handover.clubId,
+          isActive: true,
+        }).session(session);
+        if (!activePosition) {
+          await session.abortTransaction();
+          await session.endSession();
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_POSITION',
+              message: 'Target position is inactive or does not belong to this organization.',
+            },
+          });
+        }
+
         await ClubPositionAssignment.updateOne(
           {
             clubId: handover.clubId,
@@ -903,13 +955,21 @@ export async function completeHandover(req, res, next) {
           { session }
         );
 
-        const incomingMem = await ClubMembership.findOne({
-          clubId: handover.clubId,
-          userId: handover.incomingLeaderId,
-          status: 'ACTIVE',
-        }).session(session);
+        const [incomingMem, incomingActiveUser] = await Promise.all([
+          ClubMembership.findOne({
+            clubId: handover.clubId,
+            userId: handover.incomingLeaderId,
+            status: 'ACTIVE',
+          }).session(session),
+          User.findOne({
+            _id: handover.incomingLeaderId,
+            isActive: true,
+          })
+            .select('_id')
+            .session(session),
+        ]);
 
-        if (!incomingMem) {
+        if (!incomingMem || !incomingActiveUser) {
           await session.abortTransaction();
           await session.endSession();
           return res.status(400).json({
@@ -925,10 +985,46 @@ export async function completeHandover(req, res, next) {
           clubId: handover.clubId,
           userId: handover.incomingLeaderId,
           positionId: handover.positionId,
+          academicTermId: handover.toTermId,
           status: 'ACTIVE',
+          $or: [{ effectiveTo: null }, { effectiveTo: { $gt: now } }],
         }).session(session);
 
         if (!existingIncomingPos) {
+          const posDoc = await ClubPosition.findOneAndUpdate(
+            { _id: handover.positionId, clubId: handover.clubId, isActive: true },
+            { $inc: { __v: 1 } },
+            { new: true, session }
+          );
+          if (posDoc?.maxHolders) {
+            await ClubPositionAssignment.updateMany(
+              {
+                clubId: handover.clubId,
+                positionId: handover.positionId,
+                status: 'ACTIVE',
+                effectiveTo: { $ne: null, $lte: now },
+              },
+              { $set: { status: 'ENDED', endedAt: now } },
+              { session }
+            );
+            const activeCount = await ClubPositionAssignment.countDocuments({
+              clubId: handover.clubId,
+              positionId: handover.positionId,
+              status: 'ACTIVE',
+              $or: [{ effectiveTo: null }, { effectiveTo: { $gt: now } }],
+            }).session(session);
+            if (activeCount >= posDoc.maxHolders) {
+              await session.abortTransaction();
+              await session.endSession();
+              return res.status(409).json({
+                success: false,
+                error: {
+                  code: 'HOLDER_LIMIT_REACHED',
+                  message: `${posDoc.name} allows at most ${posDoc.maxHolders} concurrent holder(s).`,
+                },
+              });
+            }
+          }
           const [createdAssign] = await ClubPositionAssignment.create(
             [
               {
@@ -950,6 +1046,14 @@ export async function completeHandover(req, res, next) {
           await updatedHandover.save({ session });
         }
 
+        const rolloverSummary = await applyTransactionalTaskRollover({
+          club: req.club,
+          handover: updatedHandover,
+          actorUserId: req.user._id,
+          decisions: completionOptions.rolloverDecisions || [],
+          session,
+        });
+
         await AuditLog.create(
           [
             {
@@ -966,6 +1070,11 @@ export async function completeHandover(req, res, next) {
                 incomingLeaderId: handover.incomingLeaderId,
                 fromTermId: handover.fromTermId,
                 toTermId: handover.toTermId,
+                rolloverSummary: {
+                  autoReassignedCount: rolloverSummary.autoReassignedCount,
+                  manualHandledCount: rolloverSummary.manualDecisions?.length || 0,
+                  decisions: rolloverSummary.manualDecisions || [],
+                },
               },
             },
           ],
@@ -978,13 +1087,12 @@ export async function completeHandover(req, res, next) {
         return res.json({
           success: true,
           message: `${handover.positionTitle || 'Position'} continuity handover completed.`,
-          data: { handover: updatedHandover },
+          data: { handover: updatedHandover, rolloverSummary },
         });
       }
 
       // 1. Locate and verify exact outgoing leader membership record inside transaction using fromTermId
       const outgoingMembership = await Membership.findOne({
-        campusId: req.campusId,
         clubId: handover.clubId,
         userId: handover.outgoingLeaderId,
         academicTermId: handover.fromTermId,
@@ -1005,7 +1113,6 @@ export async function completeHandover(req, res, next) {
 
       // 2. Locate and verify exact incoming leader membership record inside transaction using toTermId
       const incomingMembership = await Membership.findOne({
-        campusId: req.campusId,
         clubId: handover.clubId,
         userId: handover.incomingLeaderId,
         academicTermId: handover.toTermId,
@@ -1040,7 +1147,6 @@ export async function completeHandover(req, res, next) {
       const outgoingUpdate = await Membership.updateOne(
         {
           _id: outgoingMembership._id,
-          campusId: req.campusId,
           clubId: handover.clubId,
           userId: handover.outgoingLeaderId,
           academicTermId: handover.fromTermId,
@@ -1071,7 +1177,6 @@ export async function completeHandover(req, res, next) {
       const incomingUpdate = await Membership.updateOne(
         {
           _id: incomingMembership._id,
-          campusId: req.campusId,
           clubId: handover.clubId,
           userId: handover.incomingLeaderId,
           academicTermId: handover.toTermId,
@@ -1098,12 +1203,20 @@ export async function completeHandover(req, res, next) {
         });
       }
 
+      const rolloverSummary = await applyTransactionalTaskRollover({
+        club: req.club,
+        handover: updatedHandover,
+        actorUserId: req.user._id,
+        decisions: completionOptions.rolloverDecisions || [],
+        session,
+      });
+
       // Record audit log within transaction
       await AuditLog.create(
         [
           {
-            campusId: req.campusId,
-            clubId: req.params.clubId,
+            campusId: clubCampusId,
+            clubId: req.club._id,
             actorId: req.user._id,
             action: 'HANDOVER_COMPLETED_ROLES_TRANSFERRED',
             targetType: 'Handover',
@@ -1118,6 +1231,11 @@ export async function completeHandover(req, res, next) {
               outgoingTitle: roleConfig.outgoingTitle,
               fromTermId: handover.fromTermId,
               toTermId: handover.toTermId,
+              rolloverSummary: {
+                autoReassignedCount: rolloverSummary.autoReassignedCount,
+                manualHandledCount: rolloverSummary.manualDecisions?.length || 0,
+                decisions: rolloverSummary.manualDecisions || [],
+              },
             },
           },
         ],
@@ -1129,12 +1247,23 @@ export async function completeHandover(req, res, next) {
 
       return res.json({
         success: true,
-        data: { handover: updatedHandover },
+        data: { handover: updatedHandover, rolloverSummary },
         message: 'Handover completed! Executive roles have successfully transferred.',
       });
     } catch (transactionErr) {
       await session.abortTransaction();
       await session.endSession();
+
+      if (transactionErr.statusCode && transactionErr.code) {
+        return res.status(transactionErr.statusCode).json({
+          success: false,
+          error: {
+            code: transactionErr.code,
+            message: transactionErr.message,
+            ...(transactionErr.details ? { details: transactionErr.details } : {}),
+          },
+        });
+      }
 
       // Check for concurrent write conflict from a competing completion request
       const isConflict =
@@ -1154,6 +1283,13 @@ export async function completeHandover(req, res, next) {
             },
           });
         }
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'WRITE_CONFLICT',
+            message: 'Concurrent modification conflict while completing handover. Please retry.',
+          },
+        });
       }
 
       throw transactionErr;

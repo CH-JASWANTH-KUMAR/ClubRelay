@@ -81,7 +81,7 @@ describe('Phase 2 UI Components & Auth Experience', () => {
       // Dynamic heading & subtext for Sign in
       expect(screen.getByRole('heading', { name: /welcome back/i })).toBeInTheDocument();
       expect(screen.getByText(/sign in to your club workspace\./i)).toBeInTheDocument();
-      expect(screen.getByText(/forgot password\? coming soon/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /forgot password\?/i })).toHaveAttribute('href', '/forgot-password');
       expect(screen.getByRole('link', { name: /back to overview/i })).toBeInTheDocument();
 
       // Single mascot rendered (desktop stage, 340px)

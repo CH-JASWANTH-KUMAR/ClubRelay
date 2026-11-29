@@ -25,6 +25,23 @@ const decisionSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    meetingId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Meeting',
+      default: null,
+      index: true,
+    },
+    projectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Project',
+      default: null,
+      index: true,
+    },
+    ownerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
     title: {
       type: String,
       required: true,
@@ -33,6 +50,14 @@ const decisionSchema = new mongoose.Schema(
     summary: {
       type: String,
       required: true,
+    },
+    rationale: {
+      type: String,
+      default: '',
+    },
+    notes: {
+      type: String,
+      default: '',
     },
     meetingDate: {
       type: Date,

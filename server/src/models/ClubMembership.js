@@ -48,6 +48,15 @@ const clubMembershipSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    leftReason: {
+      type: String,
+      default: '',
+    },
+    removedById: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
     invitedById: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

@@ -717,9 +717,20 @@ export function Login({ initialTab = 'login' }) {
                     </div>
                   </div>
 
-                  <p className="text-xs text-ink-600 font-medium">
-                    Forgot password? Coming soon
-                  </p>
+                  <div className="flex items-center justify-between text-xs">
+                    <Link
+                      to="/forgot-password"
+                      className="text-ink-600 hover:text-brand-600 font-semibold transition-colors"
+                    >
+                      Forgot password?
+                    </Link>
+                    <Link
+                      to="/verify-email"
+                      className="text-ink-500 hover:text-brand-600 font-medium transition-colors"
+                    >
+                      Verify email
+                    </Link>
+                  </div>
 
                   <button
                     type="submit"

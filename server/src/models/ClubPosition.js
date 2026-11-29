@@ -47,6 +47,10 @@ const clubPositionSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    isCritical: {
+      type: Boolean,
+      default: false,
+    },
     maxHolders: {
       type: Number,
       default: null,

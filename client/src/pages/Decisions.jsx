@@ -1,23 +1,27 @@
-import React, { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { useToast } from '../context/ToastContext';
-import { Card, CardHeader } from '../components/ui/Card';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { Input, Textarea } from '../components/ui/Input';
+import { Select } from '../components/ui/Select';
 import { PageHeader } from '../components/layout/PageHeader';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { useAnimeScope } from '../hooks/useAnimeScope';
-import { CheckSquare, Plus, Calendar, Users, CheckCircle2 } from 'lucide-react';
+import { CheckSquare, Plus, Calendar, Users, CheckCircle2, AlertTriangle } from 'lucide-react';
 
 export function Decisions() {
   const { clubId } = useParams();
-  const { user } = useAuth();
   const { addToast } = useToast();
 
   const [decisions, setDecisions] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
   const [formData, setFormData] = useState({
@@ -26,7 +30,11 @@ export function Decisions() {
     meetingDate: new Date().toISOString().split('T')[0],
     attendees: 'Sarah Jenkins, Alex Rivera, David Kalu',
     outcome: 'APPROVED',
+    projectId: '',
+    meetingId: '',
   });
+  const [projects, setProjects] = useState([]);
+  const [meetings, setMeetings] = useState([]);
 
   const cardsRef = useAnimeScope(
     ({ root, animate }) => {
@@ -41,24 +49,34 @@ export function Decisions() {
     [decisions.length]
   );
 
-  const fetchDecisions = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch(`/api/v1/clubs/${clubId}/decisions`);
-      if (res.ok) {
-        const json = await res.json();
-        setDecisions(json.data.decisions || []);
+  const fetchDecisions = useCallback(
+    async (signal) => {
+      if (!clubId) return;
+      try {
+        setLoading(true);
+        setErrorMessage('');
+        const json = await apiClient.get(
+          `/api/v1/clubs/${clubId}/decisions?page=${page}&limit=20`,
+          { signal }
+        );
+        setDecisions(Array.isArray(json?.data?.decisions) ? json.data.decisions : []);
+        setPagination(json?.data?.pagination || null);
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        setDecisions([]);
+        setErrorMessage(getApiErrorMessage(err, 'Failed to load executive decisions.'));
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [clubId, page]
+  );
 
   useEffect(() => {
-    if (clubId) fetchDecisions();
-  }, [clubId]);
+    const controller = new AbortController();
+    fetchDecisions(controller.signal);
+    return () => controller.abort();
+  }, [fetchDecisions]);
 
   const handleRecordDecision = async (e) => {
     e.preventDefault();
@@ -68,19 +86,15 @@ export function Decisions() {
         .map((a) => ({ name: a.trim() }))
         .filter((a) => a.name);
 
-      const res = await fetch(`/api/v1/clubs/${clubId}/decisions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: formData.title,
-          summary: formData.summary,
-          meetingDate: formData.meetingDate,
-          attendees: attendeesList,
-          outcome: formData.outcome,
-        }),
+      await apiClient.post(`/api/v1/clubs/${clubId}/decisions`, {
+        title: formData.title,
+        summary: formData.summary,
+        meetingDate: formData.meetingDate,
+        attendees: attendeesList,
+        outcome: formData.outcome,
+        ...(formData.projectId ? { projectId: formData.projectId } : {}),
+        ...(formData.meetingId ? { meetingId: formData.meetingId } : {}),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to record decision');
 
       addToast('Executive decision recorded in official minutes', 'success');
       setShowAddModal(false);
@@ -90,10 +104,13 @@ export function Decisions() {
         meetingDate: new Date().toISOString().split('T')[0],
         attendees: '',
         outcome: 'APPROVED',
+        projectId: '',
+        meetingId: '',
       });
-      fetchDecisions();
+      setPage(1);
+      await fetchDecisions();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to record decision'), 'error');
     }
   };
 
@@ -103,13 +120,36 @@ export function Decisions() {
         title="Executive Decisions & Minutes"
         subtitle="Official governance resolutions, voting records, and executive board action items"
         actions={
-          <Button size="sm" onClick={() => setShowAddModal(true)}>
+          <Button
+            size="sm"
+            onClick={async () => {
+              setShowAddModal(true);
+              const [pJson, mJson] = await Promise.all([
+                apiClient.get(`/api/v1/clubs/${clubId}/projects?limit=50`).catch(() => null),
+                apiClient.get(`/api/v1/clubs/${clubId}/meetings?limit=50`).catch(() => null),
+              ]);
+              if (pJson?.data?.projects) setProjects(pJson.data.projects);
+              if (mJson?.data?.meetings) setMeetings(mJson.data.meetings);
+            }}
+          >
             <Plus className="w-4 h-4" /> Record Board Decision
           </Button>
         }
       />
 
-      {decisions.length === 0 ? (
+      {loading ? (
+        <Card className="text-center py-12 text-xs text-charcoal-400">
+          Loading executive decisions...
+        </Card>
+      ) : errorMessage ? (
+        <Card className="text-center py-10 space-y-2">
+          <AlertTriangle className="w-5 h-5 text-coral-600 mx-auto" />
+          <p className="text-xs text-coral-700">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={() => fetchDecisions()}>
+            Retry
+          </Button>
+        </Card>
+      ) : decisions.length === 0 ? (
         <Card className="text-center py-12 text-xs text-charcoal-400">
           No executive decisions recorded yet.
         </Card>
@@ -133,7 +173,21 @@ export function Decisions() {
 
               <p className="text-xs text-charcoal-700 leading-relaxed mb-4">{d.summary}</p>
 
-              {/* Attendees */}
+              {(d.projectId?.title || d.meetingId?.title) && (
+                <div className="flex flex-wrap gap-2 mb-3 text-[11px]">
+                  {d.projectId?.title && (
+                    <Link to={`/clubs/${clubId}/projects/${d.projectId._id}`}>
+                      <Badge variant="planning" size="sm">Project: {d.projectId.title}</Badge>
+                    </Link>
+                  )}
+                  {d.meetingId?.title && (
+                    <Link to={`/clubs/${clubId}/meetings/${d.meetingId._id}`}>
+                      <Badge variant="default" size="sm">Meeting: {d.meetingId.title}</Badge>
+                    </Link>
+                  )}
+                </div>
+              )}
+
               {d.attendees && d.attendees.length > 0 && (
                 <div className="flex items-center gap-2 text-xs text-charcoal-500 mb-3">
                   <Users className="w-3.5 h-3.5 text-charcoal-400" />
@@ -148,7 +202,6 @@ export function Decisions() {
                 </div>
               )}
 
-              {/* Action items */}
               {d.actionItems && d.actionItems.length > 0 && (
                 <div className="bg-subtle/70 rounded p-3 text-xs space-y-1.5 border border-border">
                   <span className="font-semibold text-charcoal-800 block text-xs">
@@ -168,6 +221,12 @@ export function Decisions() {
           ))}
         </div>
       )}
+
+      <PaginationBar
+        pagination={pagination}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        itemLabel="decisions"
+      />
 
       {/* Record Decision Modal */}
       <Modal isOpen={showAddModal} onClose={() => setShowAddModal(false)} title="Record Executive Board Decision">
@@ -203,6 +262,29 @@ export function Decisions() {
             placeholder="Sarah Jenkins, Alex Rivera, David Kalu"
           />
 
+          {(projects.length > 0 || meetings.length > 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Select
+                label="Linked Project (Optional)"
+                value={formData.projectId}
+                onChange={(e) => setFormData({ ...formData, projectId: e.target.value })}
+                options={[
+                  { label: 'None', value: '' },
+                  ...projects.map((p) => ({ label: p.title, value: p._id })),
+                ]}
+              />
+              <Select
+                label="Originating Meeting (Optional)"
+                value={formData.meetingId}
+                onChange={(e) => setFormData({ ...formData, meetingId: e.target.value })}
+                options={[
+                  { label: 'None', value: '' },
+                  ...meetings.map((m) => ({ label: m.title, value: m._id })),
+                ]}
+              />
+            </div>
+          )}
+
           <Textarea
             label="Resolution Summary"
             value={formData.summary}
@@ -213,7 +295,7 @@ export function Decisions() {
           />
 
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
-            <Button variant="secondary" onClick={() => setShowAddModal(false)}>
+            <Button type="button" variant="secondary" onClick={() => setShowAddModal(false)}>
               Cancel
             </Button>
             <Button type="submit">Log Official Resolution</Button>
@@ -223,4 +305,3 @@ export function Decisions() {
     </div>
   );
 }
-

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -10,9 +11,12 @@ import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { Avatar } from '../components/ui/EmptyState';
 import { PageHeader } from '../components/layout/PageHeader';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
   UserPlus,
+  UserMinus,
+  LogOut,
   Search,
   Calendar,
   Mail,
@@ -26,12 +30,15 @@ import {
   Clock,
   Inbox,
   Users,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 
 export function Members() {
   const { clubId } = useParams();
-  const { user, hasClubCapability } = useAuth();
+  const navigate = useNavigate();
+  const { user, activeClub, hasClubCapability, refreshUser } = useAuth();
   const { addToast } = useToast();
 
   const canInvite = hasClubCapability('members.invite', clubId);
@@ -41,16 +48,22 @@ export function Members() {
 
   const [activeTab, setActiveTab] = useState('roster'); // 'roster' | 'requests' | 'invitations'
   const [members, setMembers] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [positions, setPositions] = useState([]);
   const [terms, setTerms] = useState([]);
   const [joinRequests, setJoinRequests] = useState([]);
+  const [reqPagination, setReqPagination] = useState(null);
+  const [reqPage, setReqPage] = useState(1);
   const [invitations, setInvitations] = useState([]);
+  const [invPagination, setInvPagination] = useState(null);
+  const [invPage, setInvPage] = useState(1);
   const [lastInviteUrl, setLastInviteUrl] = useState('');
 
   const [selectedTermId, setSelectedTermId] = useState('ALL');
   const [selectedPositionFilter, setSelectedPositionFilter] = useState('ALL');
   const [includeHistory, setIncludeHistory] = useState(false);
-  const [includeSuspended, setIncludeSuspended] = useState(false);
+  const [includeAllStatus, setIncludeAllStatus] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -60,6 +73,12 @@ export function Members() {
   const [assignTargetMember, setAssignTargetMember] = useState(null);
   const [showApproveModal, setShowApproveModal] = useState(null);
   const [approvePositionId, setApprovePositionId] = useState('');
+  const [removeTargetMember, setRemoveTargetMember] = useState(null);
+  const [removeReason, setRemoveReason] = useState('');
+  const [removingMember, setRemovingMember] = useState(false);
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leavingClub, setLeavingClub] = useState(false);
 
   const [inviteForm, setInviteForm] = useState({
     email: '',
@@ -88,21 +107,18 @@ export function Members() {
     try {
       const campusId = user?.campusId?._id || user?.campusId;
       if (!campusId) return;
-      const res = await fetch(`/api/v1/campuses/${campusId}/terms`, { credentials: 'include' });
-      if (res && res.ok) {
-        const json = await res.json();
-        const loaded = json.data?.terms || [];
-        setTerms(loaded);
-        const current = loaded.find((t) => t.isCurrent) || loaded[0];
-        if (current) {
-          setAssignForm((prev) => ({
-            ...prev,
-            academicTermId: prev.academicTermId || current._id,
-          }));
-        }
+      const json = await apiClient.get(`/api/v1/campuses/${campusId}/terms`);
+      const loaded = json.data?.terms || [];
+      setTerms(loaded);
+      const current = loaded.find((t) => t.isCurrent) || loaded[0];
+      if (current) {
+        setAssignForm((prev) => ({
+          ...prev,
+          academicTermId: prev.academicTermId || current._id,
+        }));
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
+      // Optional term selector metadata handled gracefully
     }
   };
 
@@ -110,100 +126,113 @@ export function Members() {
     try {
       setLoading(true);
       const params = new URLSearchParams();
+      params.set('page', String(page));
+      params.set('limit', '50');
       if (selectedTermId !== 'ALL') params.set('academicTermId', selectedTermId);
       if (includeHistory) params.set('includeHistory', 'true');
-      if (includeSuspended) params.set('includeAllStatus', 'true');
+      if (includeAllStatus) params.set('includeAllStatus', 'true');
       const query = params.toString() ? `?${params.toString()}` : '';
 
-      const res = await fetch(`/api/v1/clubs/${clubId}/members${query}`, { credentials: 'include' });
-      if (res && res.ok) {
-        const json = await res.json();
-        setMembers(json.data?.members || []);
-        setPositions(json.data?.positions || []);
-      }
+      const json = await apiClient.get(`/api/v1/clubs/${clubId}/members${query}`);
+      setMembers(json.data?.members || []);
+      setPagination(json.data?.pagination || null);
+      setPositions(json.data?.positions || []);
     } catch (err) {
-      console.error(err);
+      addToast(getApiErrorMessage(err, 'Failed to load club members'), 'error');
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchJoinRequests = async () => {
+  const fetchJoinRequests = async (targetPage = reqPage) => {
     if (!canApproveRequests) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/join-requests`, { credentials: 'include' });
-      if (res && res.ok) {
-        const json = await res.json();
-        setJoinRequests(json.data?.joinRequests || []);
-      }
-    } catch (err) {
-      console.error(err);
+      const json = await apiClient.get(
+        `/api/v1/clubs/${clubId}/join-requests?page=${targetPage}&limit=20`
+      );
+      setJoinRequests(json.data?.joinRequests || []);
+      setReqPagination(json.data?.pagination || null);
+    } catch {
+      // Ignored cleanly
     }
   };
 
-  const fetchInvitations = async () => {
+  const fetchInvitations = async (targetPage = invPage) => {
     if (!canInvite) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/invitations`, { credentials: 'include' });
-      if (res && res.ok) {
-        const json = await res.json();
-        setInvitations(json.data?.invitations || []);
-      }
-    } catch (err) {
-      console.error(err);
+      const json = await apiClient.get(
+        `/api/v1/clubs/${clubId}/invitations?page=${targetPage}&limit=20`
+      );
+      setInvitations(json.data?.invitations || []);
+      setInvPagination(json.data?.pagination || null);
+    } catch {
+      // Ignored cleanly
     }
   };
 
   useEffect(() => {
     if (clubId) {
       fetchTerms();
-      fetchJoinRequests();
-      fetchInvitations();
     }
   }, [clubId]);
 
   useEffect(() => {
     if (clubId) {
+      fetchJoinRequests(reqPage);
+    }
+  }, [clubId, reqPage]);
+
+  useEffect(() => {
+    if (clubId) {
+      fetchInvitations(invPage);
+    }
+  }, [clubId, invPage]);
+
+  useEffect(() => {
+    if (clubId) {
       fetchMembers();
     }
-  }, [clubId, selectedTermId, includeHistory, includeSuspended]);
+  }, [clubId, selectedTermId, includeHistory, includeAllStatus, page]);
 
   const handleSendInvite = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/invitations`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: inviteForm.email.trim(),
-          intendedPositionIds: inviteForm.positionId ? [inviteForm.positionId] : [],
-          message: inviteForm.message.trim(),
-        }),
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/invitations`, {
+        email: inviteForm.email.trim(),
+        intendedPositionIds: inviteForm.positionId ? [inviteForm.positionId] : [],
+        message: inviteForm.message.trim(),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to create invitation.');
 
       setLastInviteUrl(`${window.location.origin}${json.data.inviteUrl}`);
-      addToast(`Invitation issued for ${inviteForm.email.trim()}`, 'success');
+      const deliveryMsg =
+        json.data?.deliveryStatus === 'SENT'
+          ? 'Email invitation delivered.'
+          : 'Invitation created and queued for delivery.';
+      addToast(`Invitation issued for ${inviteForm.email.trim()}. ${deliveryMsg}`, 'success');
       setInviteForm({ email: '', positionId: '', message: '' });
       fetchInvitations();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to create invitation.'), 'error');
+    }
+  };
+
+  const handleResendInvite = async (invId) => {
+    try {
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/invitations/${invId}/resend`);
+      addToast(json?.message || 'Invitation resent with a rotated token.', 'success');
+      fetchInvitations();
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Could not resend invitation.'), 'error');
     }
   };
 
   const handleRevokeInvite = async (invId) => {
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/invitations/${invId}/revoke`, {
-        method: 'POST',
-        credentials: 'include',
-      });
-      if (!res.ok) throw new Error('Could not revoke invitation.');
+      await apiClient.post(`/api/v1/clubs/${clubId}/invitations/${invId}/revoke`);
       addToast('Invitation revoked.', 'success');
       fetchInvitations();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Could not revoke invitation.'), 'error');
     }
   };
 
@@ -211,39 +240,28 @@ export function Members() {
     e.preventDefault();
     if (!assignTargetMember || !assignForm.positionId) return;
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/assignments`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: assignTargetMember.userId._id,
-          positionId: assignForm.positionId,
-          academicTermId: assignForm.academicTermId || null,
-        }),
+      await apiClient.post(`/api/v1/clubs/${clubId}/assignments`, {
+        userId: assignTargetMember.userId._id,
+        positionId: assignForm.positionId,
+        academicTermId: assignForm.academicTermId || null,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to assign position.');
       addToast('Position assigned successfully.', 'success');
       setShowAssignModal(false);
       fetchMembers();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to assign position.'), 'error');
     }
   };
 
   const handleEndAssignment = async (assignmentId) => {
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/assignments/${assignmentId}/end`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Ended from member directory' }),
+      await apiClient.post(`/api/v1/clubs/${clubId}/assignments/${assignmentId}/end`, {
+        reason: 'Ended from member directory',
       });
-      if (!res.ok) throw new Error('Could not end position tenure.');
       addToast('Tenure ended and archived to history.', 'success');
       fetchMembers();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Could not end position tenure.'), 'error');
     }
   };
 
@@ -252,44 +270,74 @@ export function Members() {
     if (!uid) return;
     const isSuspended = member.status === 'SUSPENDED';
     try {
-      const res = await fetch(
+      await apiClient.post(
         `/api/v1/clubs/${clubId}/members/${uid}/${isSuspended ? 'reinstate' : 'suspend'}`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: 'Updated by member administrator' }),
-        }
+        { reason: 'Updated by member administrator' }
       );
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Action failed.');
       addToast(isSuspended ? 'Member reinstated.' : 'Member suspended.', 'success');
       fetchMembers();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Action failed.'), 'error');
+    }
+  };
+
+  const handleRemoveMember = async (e) => {
+    e.preventDefault();
+    if (!removeTargetMember || removingMember) return;
+    try {
+      setRemovingMember(true);
+      await apiClient.delete(`/api/v1/clubs/${clubId}/members/${removeTargetMember._id}`, {
+        body: { reason: removeReason.trim() || 'Removed by organization steward' },
+      });
+      addToast(
+        `${removeTargetMember.userId?.fullName || 'Member'} removed; history preserved.`,
+        'success'
+      );
+      setRemoveTargetMember(null);
+      setRemoveReason('');
+      fetchMembers();
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Failed to remove member.'), 'error');
+    } finally {
+      setRemovingMember(false);
+    }
+  };
+
+  const handleLeaveClub = async (e) => {
+    e.preventDefault();
+    if (leavingClub) return;
+    try {
+      setLeavingClub(true);
+      await apiClient.post(`/api/v1/clubs/${clubId}/leave`, {
+        reason: leaveReason.trim() || 'Voluntary departure',
+      });
+      addToast('You have left the organization cleanly.', 'success');
+      setShowLeaveModal(false);
+      setLeaveReason('');
+      if (typeof refreshUser === 'function') {
+        await refreshUser();
+      }
+      navigate('/my-work');
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Could not leave organization.'), 'error');
+    } finally {
+      setLeavingClub(false);
     }
   };
 
   const handleReviewJoinRequest = async (requestId, decision, assignIds = []) => {
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/join-requests/${requestId}/review`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          decision,
-          assignPositionIds: assignIds,
-        }),
+      await apiClient.post(`/api/v1/clubs/${clubId}/join-requests/${requestId}/review`, {
+        decision,
+        assignPositionIds: assignIds,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to review request.');
       addToast(`Request ${decision.toLowerCase()}.`, 'success');
       setShowApproveModal(null);
       setApprovePositionId('');
       fetchJoinRequests();
       fetchMembers();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to review request.'), 'error');
     }
   };
 
@@ -315,6 +363,32 @@ export function Members() {
     });
   }, [members, selectedPositionFilter, searchQuery]);
 
+  const vacantPositions = useMemo(() => {
+    const occupiedIds = new Set();
+    for (const m of members) {
+      if (m.status !== 'ACTIVE') continue;
+      for (const a of m.assignedPositions || []) {
+        if (a.status === 'ACTIVE') {
+          const pid = a.positionId?._id || a.positionId;
+          if (pid) occupiedIds.add(pid);
+        }
+      }
+    }
+    return positions.filter((p) => !occupiedIds.has(p._id));
+  }, [members, positions]);
+
+  const currentUserMemberRecord = useMemo(
+    () => members.find((m) => m.userId?._id === user?._id),
+    [members, user?._id]
+  );
+  const isCurrentUserOwner = Boolean(
+    currentUserMemberRecord?.isWorkspaceOwner ||
+      (activeClub?.workspaceOwnerId && activeClub.workspaceOwnerId === user?._id)
+  );
+  const isCurrentUserActiveMember = Boolean(
+    currentUserMemberRecord && currentUserMemberRecord.status === 'ACTIVE'
+  );
+
   const pendingRequests = joinRequests.filter((r) => r.status === 'PENDING');
   const pendingInvites = invitations.filter((i) => i.status === 'PENDING');
 
@@ -325,6 +399,25 @@ export function Members() {
         subtitle="Manage active members, custom position assignments, term history, invitations, and join requests."
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            {isCurrentUserActiveMember && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isCurrentUserOwner}
+                title={
+                  isCurrentUserOwner
+                    ? 'Transfer workspace ownership in Organization Settings before leaving'
+                    : 'Leave this organization'
+                }
+                onClick={() => {
+                  setLeaveReason('');
+                  setShowLeaveModal(true);
+                }}
+              >
+                <LogOut className="w-4 h-4 mr-1" />
+                <span>{isCurrentUserOwner ? 'Owner (Transfer to Leave)' : 'Leave Club'}</span>
+              </Button>
+            )}
             {canApproveRequests && (
               <Button
                 size="sm"
@@ -466,15 +559,32 @@ export function Members() {
                 <label className="inline-flex items-center gap-1.5 text-xs text-mutedSlate cursor-pointer px-2">
                   <input
                     type="checkbox"
-                    checked={includeSuspended}
-                    onChange={(e) => setIncludeSuspended(e.target.checked)}
+                    checked={includeAllStatus}
+                    onChange={(e) => {
+                      setPage(1);
+                      setIncludeAllStatus(e.target.checked);
+                    }}
                     className="rounded border-border text-brand-600"
                   />
-                  <span>Include Suspended</span>
+                  <span>Include Inactive / Left</span>
                 </label>
               )}
             </div>
           </div>
+
+          {vacantPositions.length > 0 && (
+            <div className="mb-4 p-2.5 rounded-lg bg-subtle border border-border flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-charcoal-700">Vacant Positions ({vacantPositions.length}):</span>
+              {vacantPositions.map((pos) => (
+                <span
+                  key={pos._id}
+                  className="px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-charcoal-700"
+                >
+                  {pos.name}
+                </span>
+              ))}
+            </div>
+          )}
 
           {loading ? (
             <div className="py-12 text-center text-xs text-charcoal-400">Loading organization roster...</div>
@@ -589,19 +699,32 @@ export function Members() {
                                 <span>Assign Position</span>
                               </Button>
                             )}
-                            {canManageMembers && !m.isWorkspaceOwner && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => handleToggleSuspend(m)}
-                                title={m.status === 'SUSPENDED' ? 'Reinstate member' : 'Suspend member'}
-                              >
-                                {m.status === 'SUSPENDED' ? (
-                                  <RotateCcw className="w-3.5 h-3.5 text-mint-700" />
-                                ) : (
-                                  <Ban className="w-3.5 h-3.5 text-coral-700" />
-                                )}
-                              </Button>
+                            {canManageMembers && !m.isWorkspaceOwner && m.userId?._id !== user?._id && m.status !== 'LEFT' && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => handleToggleSuspend(m)}
+                                  title={m.status === 'SUSPENDED' ? 'Reinstate member' : 'Suspend member'}
+                                >
+                                  {m.status === 'SUSPENDED' ? (
+                                    <RotateCcw className="w-3.5 h-3.5 text-mint-700" />
+                                  ) : (
+                                    <Ban className="w-3.5 h-3.5 text-coral-700" />
+                                  )}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setRemoveReason('');
+                                    setRemoveTargetMember(m);
+                                  }}
+                                  title="Remove member"
+                                >
+                                  <UserMinus className="w-3.5 h-3.5 text-red-600" />
+                                </Button>
+                              </>
                             )}
                           </td>
                         )}
@@ -610,6 +733,34 @@ export function Members() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {pagination && pagination.totalPages > 1 && (
+            <div className="flex items-center justify-between text-xs text-charcoal-600 pt-4 border-t border-border mt-4">
+              <span>
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!pagination.hasPrevPage}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Previous
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!pagination.hasNextPage}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Next <ChevronRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
             </div>
           )}
         </Card>
@@ -690,6 +841,11 @@ export function Members() {
               ))}
             </div>
           )}
+          <PaginationBar
+            pagination={reqPagination}
+            onPageChange={(nextPage) => setReqPage(nextPage)}
+            itemLabel="requests"
+          />
         </Card>
       )}
 
@@ -747,18 +903,32 @@ export function Members() {
                     </p>
                   </div>
                   {inv.status === 'PENDING' && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => handleRevokeInvite(inv._id)}
-                    >
-                      Revoke
-                    </Button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleResendInvite(inv._id)}
+                      >
+                        Resend
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleRevokeInvite(inv._id)}
+                      >
+                        Revoke
+                      </Button>
+                    </div>
                   )}
                 </div>
               ))}
             </div>
           )}
+          <PaginationBar
+            pagination={invPagination}
+            onPageChange={(nextPage) => setInvPage(nextPage)}
+            itemLabel="invitations"
+          />
         </Card>
       )}
 
@@ -900,6 +1070,74 @@ export function Members() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Voluntary Leave Club Confirmation Modal */}
+      <Modal
+        isOpen={showLeaveModal}
+        onClose={() => !leavingClub && setShowLeaveModal(false)}
+        title="Leave Organization"
+      >
+        <form onSubmit={handleLeaveClub} className="space-y-4">
+          <p className="text-xs text-charcoal-700 leading-relaxed">
+            Leaving ends your active membership and current position assignments while preserving your historical
+            contributions in institutional memory.
+          </p>
+          <Textarea
+            label="Departure Note (Optional)"
+            value={leaveReason}
+            onChange={(e) => setLeaveReason(e.target.value)}
+            rows={2}
+            placeholder="e.g. Graduating or stepping down for upcoming semester..."
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={leavingClub}
+              onClick={() => setShowLeaveModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={leavingClub}>
+              {leavingClub ? 'Leaving…' : 'Confirm Leave'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Authorized Member Removal Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(removeTargetMember)}
+        onClose={() => !removingMember && setRemoveTargetMember(null)}
+        title={`Remove ${removeTargetMember?.userId?.fullName || 'Member'}`}
+      >
+        <form onSubmit={handleRemoveMember} className="space-y-4">
+          <p className="text-xs text-charcoal-700 leading-relaxed">
+            Removing this member marks their membership inactive and ends all active position assignments without
+            erasing historical records.
+          </p>
+          <Textarea
+            label="Reason (Optional)"
+            value={removeReason}
+            onChange={(e) => setRemoveReason(e.target.value)}
+            rows={2}
+            placeholder="Reason for member removal..."
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={removingMember}
+              onClick={() => setRemoveTargetMember(null)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={removingMember}>
+              {removingMember ? 'Removing…' : 'Confirm Removal'}
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

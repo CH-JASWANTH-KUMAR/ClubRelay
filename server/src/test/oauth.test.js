@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import request from 'supertest';
+import request from './helpers/testRequest.js';
 import app from '../app.js';
 import { User, Campus, FederatedIdentity, Membership, Club } from '../models/index.js';
 import { connectDB, disconnectDB } from '../config/db.js';

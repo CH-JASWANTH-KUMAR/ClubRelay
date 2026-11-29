@@ -1,9 +1,8 @@
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import {
   Club,
   ClubMembership,
-  ClubPosition,
-  ClubPositionAssignment,
   ClubInvitation,
   ClubJoinRequest,
   CampusRequest,
@@ -12,9 +11,15 @@ import {
   AuditLog,
   Notification,
 } from '../models/index.js';
+import { hashJoinCode, normalizeJoinCode } from '../models/Club.js';
 import { PERMISSION_MODULES } from '../constants/permissions.js';
 import { ORGANIZATION_TEMPLATES } from '../constants/templates.js';
 import { hashInvitationToken } from '../services/rbacService.js';
+import {
+  assignPositionAtomically,
+  withSerializableTransaction,
+} from '../services/membershipService.js';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 
 const campusRequestSchema = z
   .object({
@@ -160,6 +165,12 @@ export async function getOnboardingSummary(req, res, next) {
       },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        error: { code: err.code || 'INVITATION_ERROR', message: err.message },
+      });
+    }
     next(err);
   }
 }
@@ -170,22 +181,34 @@ export async function discoverOrganizations(req, res, next) {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const joinCode = typeof req.query.joinCode === 'string' ? req.query.joinCode.trim().toUpperCase() : '';
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
     let clubs = [];
+    let total = 0;
 
     if (joinCode) {
+      const normalizedCode = normalizeJoinCode(joinCode);
+      const codeHash = hashJoinCode(normalizedCode);
       const matchFilter = {
         status: 'ACTIVE',
-        joinCode,
+        visibility: { $in: ['PUBLIC_CAMPUS', 'INVITE_ONLY'] },
+        'governance.allowSelfSignupWithCode': { $ne: false },
+        $and: [
+          { $or: [{ joinCodeHash: codeHash }, { joinCode: normalizedCode }] },
+          campusId
+            ? { $or: [{ campusId }, { campusId: null }] }
+            : { campusId: null },
+        ],
       };
-      if (campusId) {
-        matchFilter.$or = [{ campusId }, { campusId: null }];
-      } else {
-        matchFilter.campusId = null;
-      }
-      clubs = await Club.find(matchFilter)
-        .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
-        .lean();
+      [clubs, total] = await Promise.all([
+        Club.find(matchFilter)
+          .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
+          .sort({ name: 1, _id: 1 })
+          .skip(skip)
+          .limit(limit)
+          .lean(),
+        Club.countDocuments(matchFilter),
+      ]);
     } else if (campusId) {
       const filter = {
         campusId,
@@ -199,10 +222,15 @@ export async function discoverOrganizations(req, res, next) {
         const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         filter.$or = [{ name: regex }, { shortName: regex }, { code: regex }, { description: regex }];
       }
-      clubs = await Club.find(filter)
-        .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
-        .sort({ name: 1 })
-        .lean();
+      [clubs, total] = await Promise.all([
+        Club.find(filter)
+          .select('_id name shortName code category customCategory description mission joinPolicy visibility campusId')
+          .sort({ name: 1, _id: 1 })
+          .skip(skip)
+          .limit(limit)
+          .lean(),
+        Club.countDocuments(filter),
+      ]);
     }
 
     const memberClubIds = new Set(
@@ -234,9 +262,18 @@ export async function discoverOrganizations(req, res, next) {
 
     return res.json({
       success: true,
-      data: { organizations },
+      data: {
+        organizations,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        error: { code: err.code || 'INVITATION_ERROR', message: err.message },
+      });
+    }
     next(err);
   }
 }
@@ -269,6 +306,12 @@ export async function submitCampusRequest(req, res, next) {
       data: { campusRequest: requestDoc },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        error: { code: err.code || 'INVITATION_ERROR', message: err.message },
+      });
+    }
     next(err);
   }
 }
@@ -301,6 +344,13 @@ export async function acceptInvitation(req, res, next) {
       return res.status(409).json({
         success: false,
         error: { code: 'INVITATION_ALREADY_USED', message: 'This invitation has already been accepted.' },
+      });
+    }
+
+    if (invitation.status === 'DECLINED') {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'INVITATION_DECLINED', message: 'This invitation has already been declined.' },
       });
     }
 
@@ -341,129 +391,121 @@ export async function acceptInvitation(req, res, next) {
       });
     }
 
-    // Atomic single-use claim to prevent concurrent replay
-    const claimed = await ClubInvitation.findOneAndUpdate(
-      {
-        _id: invitation._id,
-        status: 'PENDING',
-        expiresAt: { $gt: now },
-      },
-      {
-        $set: {
-          status: 'ACCEPTED',
-          acceptedAt: now,
-          acceptedByUserId: req.user._id,
+    // Atomic single-use claim, membership hydration, and maxHolders-safe position assignment inside transaction
+    const termId = invitation.academicTermId || club.activeTermId || null;
+    const assignedPositions = [];
+
+    const { claimed, clubMembership } = await withSerializableTransaction(async (session) => {
+      const claimedInv = await ClubInvitation.findOneAndUpdate(
+        {
+          _id: invitation._id,
+          status: 'PENDING',
+          expiresAt: { $gt: now },
         },
-      },
-      { new: true }
-    );
+        {
+          $set: {
+            status: 'ACCEPTED',
+            acceptedAt: now,
+            acceptedByUserId: req.user._id,
+          },
+        },
+        { new: true, session }
+      );
 
-    if (!claimed) {
-      return res.status(409).json({
-        success: false,
-        error: { code: 'INVITATION_ALREADY_USED', message: 'Invitation is no longer available.' },
-      });
-    }
+      if (!claimedInv) {
+        const err = new Error('Invitation is no longer available.');
+        err.statusCode = 409;
+        err.code = 'INVITATION_ALREADY_USED';
+        throw err;
+      }
 
-    let clubMembership = await ClubMembership.findOne({
-      clubId: club._id,
-      userId: req.user._id,
-    });
-
-    if (clubMembership) {
-      clubMembership.status = 'ACTIVE';
-      clubMembership.suspendedAt = null;
-      clubMembership.leftAt = null;
-      await clubMembership.save();
-    } else {
-      clubMembership = await ClubMembership.create({
-        campusId: club.campusId || null,
+      let cm = await ClubMembership.findOne({
         clubId: club._id,
         userId: req.user._id,
-        status: 'ACTIVE',
-        joinedAt: now,
-        invitedById: claimed.invitedById,
-      });
-    }
+      }).session(session);
 
-    // Also create legacy Membership entry if club operates on a campus term so legacy views stay synced
-    const termId = claimed.academicTermId || club.activeTermId || null;
-    if (club.campusId && termId) {
-      await Membership.findOneAndUpdate(
-        {
-          campusId: club.campusId,
-          clubId: club._id,
-          userId: req.user._id,
-          academicTermId: termId,
-        },
-        {
-          $setOnInsert: {
+      if (cm) {
+        cm.status = 'ACTIVE';
+        cm.suspendedAt = null;
+        cm.leftAt = null;
+        cm.leftReason = '';
+        await cm.save({ session });
+      } else {
+        const [createdMem] = await ClubMembership.create(
+          [
+            {
+              campusId: club.campusId || null,
+              clubId: club._id,
+              userId: req.user._id,
+              status: 'ACTIVE',
+              joinedAt: now,
+              invitedById: claimedInv.invitedById,
+            },
+          ],
+          { session }
+        );
+        cm = createdMem;
+      }
+
+      if (club.campusId && termId) {
+        await Membership.findOneAndUpdate(
+          {
             campusId: club.campusId,
             clubId: club._id,
             userId: req.user._id,
             academicTermId: termId,
-            clubRole: 'GENERAL_MEMBER',
           },
-          $set: { status: 'ACTIVE' },
-        },
-        { upsert: true }
-      );
-    }
-
-    // Activate intended custom position assignments (respecting maxHolders if set)
-    const assignedPositions = [];
-    for (const posId of claimed.intendedPositionIds || []) {
-      const pos = await ClubPosition.findOne({ _id: posId, clubId: club._id, isActive: true });
-      if (!pos) continue;
-
-      if (pos.maxHolders) {
-        const currentHolders = await ClubPositionAssignment.countDocuments({
-          clubId: club._id,
-          positionId: pos._id,
-          status: 'ACTIVE',
-        });
-        if (currentHolders >= pos.maxHolders) {
-          continue;
-        }
+          {
+            $setOnInsert: {
+              campusId: club.campusId,
+              clubId: club._id,
+              userId: req.user._id,
+              academicTermId: termId,
+              clubRole: 'GENERAL_MEMBER',
+            },
+            $set: { status: 'ACTIVE' },
+          },
+          { upsert: true, session }
+        );
       }
 
-      const existingActive = await ClubPositionAssignment.findOne({
-        clubId: club._id,
-        userId: req.user._id,
-        positionId: pos._id,
-        status: 'ACTIVE',
-      });
-
-      if (!existingActive) {
-        await ClubPositionAssignment.create({
-          campusId: club.campusId || null,
-          clubId: club._id,
-          membershipId: clubMembership._id,
+      assignedPositions.length = 0;
+      for (const posId of claimedInv.intendedPositionIds || []) {
+        const { position } = await assignPositionAtomically({
+          club,
+          membershipId: cm._id,
           userId: req.user._id,
-          positionId: pos._id,
+          positionId: posId,
           academicTermId: termId,
-          effectiveFrom: now,
-          status: 'ACTIVE',
-          assignedById: claimed.invitedById,
+          assignedById: claimedInv.invitedById,
+          conflictOnCapacity: true,
+          session,
         });
+        assignedPositions.push({ _id: position._id, name: position.name });
       }
-      assignedPositions.push({ _id: pos._id, name: pos.name });
-    }
+
+      await AuditLog.create(
+        [
+          {
+            campusId: club.campusId || null,
+            clubId: club._id,
+            actorId: req.user._id,
+            action: 'INVITATION_ACCEPTED',
+            targetType: 'ClubInvitation',
+            targetId: claimedInv._id,
+            metadata: {
+              assignedPositionCount: assignedPositions.length,
+            },
+          },
+        ],
+        { session }
+      );
+
+      return { claimed: claimedInv, clubMembership: cm };
+    });
 
     req.user.lastActiveClubId = club._id;
     await req.user.save();
-
-    await AuditLog.create({
-      campusId: club.campusId || null,
-      clubId: club._id,
-      actorId: req.user._id,
-      action: 'INVITATION_ACCEPTED',
-      targetType: 'ClubInvitation',
-      targetId: claimed._id,
-      metadata: {
-        assignedPositionCount: assignedPositions.length,
-      },
-    });
 
     await Notification.create({
       campusId: club.campusId || null,
@@ -481,6 +523,118 @@ export async function acceptInvitation(req, res, next) {
         club: { _id: club._id, name: club.name, code: club.code },
         membership: clubMembership,
         assignedPositions,
+      },
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'CONFLICT', message: 'Conflicting active membership or position assignment.' },
+      });
+    }
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        error: { code: err.code || 'INVITATION_ERROR', message: err.message },
+      });
+    }
+    next(err);
+  }
+}
+
+export async function declineInvitation(req, res, next) {
+  try {
+    const data = acceptInvitationSchema.parse(req.body);
+    const now = new Date();
+
+    const query = data.token
+      ? { tokenHash: hashInvitationToken(data.token) }
+      : { _id: data.invitationId };
+
+    const invitation = await ClubInvitation.findOne(query).populate('clubId', 'name code campusId');
+    if (!invitation || !invitation.clubId) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'INVITATION_NOT_FOUND', message: 'Invitation not found or invalid.' },
+      });
+    }
+
+    if (invitation.email.toLowerCase() !== (req.user.email || '').toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'INVITATION_EMAIL_MISMATCH',
+          message: 'You can only decline an invitation sent to your email address.',
+        },
+      });
+    }
+
+    if (invitation.status === 'REVOKED') {
+      return res.status(410).json({
+        success: false,
+        error: { code: 'INVITATION_REVOKED', message: 'This invitation was already revoked.' },
+      });
+    }
+    if (invitation.status === 'EXPIRED' || invitation.expiresAt <= now) {
+      return res.status(410).json({
+        success: false,
+        error: { code: 'INVITATION_EXPIRED', message: 'This invitation has already expired.' },
+      });
+    }
+    if (invitation.status !== 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'INVITATION_ALREADY_PROCESSED',
+          message: `This invitation has already been ${invitation.status.toLowerCase()}.`,
+        },
+      });
+    }
+
+    const declined = await ClubInvitation.findOneAndUpdate(
+      {
+        _id: invitation._id,
+        status: 'PENDING',
+        expiresAt: { $gt: now },
+      },
+      {
+        $set: {
+          status: 'DECLINED',
+          declinedAt: now,
+          declinedByUserId: req.user._id,
+        },
+      },
+      { new: true }
+    );
+
+    if (!declined) {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'INVITATION_ALREADY_PROCESSED',
+          message: 'This invitation is no longer pending.',
+        },
+      });
+    }
+
+    await AuditLog.create({
+      campusId: invitation.clubId.campusId || null,
+      clubId: invitation.clubId._id,
+      actorId: req.user._id,
+      action: 'INVITATION_DECLINED',
+      targetType: 'ClubInvitation',
+      targetId: declined._id,
+    });
+
+    return res.json({
+      success: true,
+      message: `Declined invitation to ${invitation.clubId.name}.`,
+      data: {
+        invitation: {
+          _id: declined._id,
+          status: declined.status,
+          declinedAt: declined.declinedAt,
+        },
       },
     });
   } catch (err) {

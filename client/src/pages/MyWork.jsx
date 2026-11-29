@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Navigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { PageHeader } from '../components/layout/PageHeader';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
@@ -16,6 +18,11 @@ import {
   List as ListIcon,
   CalendarDays,
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
+  Ticket,
+  MapPin,
 } from 'lucide-react';
 
 const STATUS_COLUMNS = [
@@ -35,6 +42,8 @@ export function MyWork() {
   }
 
   const [tasks, setTasks] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [stats, setStats] = useState({
     total: 0,
     dueToday: 0,
@@ -44,6 +53,7 @@ export function MyWork() {
     completed: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
 
   // Filters & Views
   const [activeView, setActiveView] = useState('kanban'); // 'kanban' | 'list' | 'calendar'
@@ -54,6 +64,15 @@ export function MyWork() {
   // Selected Task Drawer / Modal
   const [selectedTask, setSelectedTask] = useState(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  // Event Registrations tab state (fetched lazily when selected)
+  const [registrations, setRegistrations] = useState([]);
+  const [regPagination, setRegPagination] = useState(null);
+  const [regPage, setRegPage] = useState(1);
+  const [regTimeframe, setRegTimeframe] = useState('UPCOMING');
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [cancellingRegId, setCancellingRegId] = useState(null);
 
   const containerRef = useAnimeScope(
     ({ root, animate }) => {
@@ -68,51 +87,111 @@ export function MyWork() {
     [activeView, selectedClubId, selectedPriority, selectedStatus, tasks.length]
   );
 
-  const fetchMyWork = async () => {
-    try {
-      setLoading(true);
-      const params = new URLSearchParams();
-      if (selectedClubId !== 'ALL') params.set('clubId', selectedClubId);
-      if (selectedPriority !== 'ALL') params.set('priority', selectedPriority);
-      if (selectedStatus !== 'ALL') params.set('status', selectedStatus);
+  const fetchMyWork = useCallback(
+    async (signal) => {
+      try {
+        setLoading(true);
+        setErrorMessage('');
+        const params = new URLSearchParams();
+        params.set('page', String(page));
+        params.set('limit', '50');
+        if (selectedClubId !== 'ALL') params.set('clubId', selectedClubId);
+        if (selectedPriority !== 'ALL') params.set('priority', selectedPriority);
+        if (selectedStatus !== 'ALL') params.set('status', selectedStatus);
 
-      const qs = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`/api/v1/tasks/my-work${qs}`);
-      if (res.ok) {
-        const json = await res.json();
-        setTasks(json.data?.tasks || []);
-        if (json.data?.stats) {
+        const qs = params.toString() ? `?${params.toString()}` : '';
+        const json = await apiClient.get(`/api/v1/tasks/my-work${qs}`, { signal });
+        setTasks(Array.isArray(json?.data?.tasks) ? json.data.tasks : []);
+        setPagination(json?.data?.pagination || null);
+        if (json?.data?.stats) {
           setStats(json.data.stats);
         }
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        const msg = getApiErrorMessage(err, 'Failed to load personal tasks');
+        setErrorMessage(msg);
+        addToast(msg, 'error');
+      } finally {
+        setLoading(false);
       }
+    },
+    [selectedClubId, selectedPriority, selectedStatus, page, addToast]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchMyWork(controller.signal);
+    return () => controller.abort();
+  }, [fetchMyWork]);
+
+  const fetchMyRegistrations = useCallback(
+    async (signal) => {
+      try {
+        setRegLoading(true);
+        setRegError('');
+        const params = new URLSearchParams();
+        params.set('timeframe', regTimeframe);
+        params.set('page', String(regPage));
+        params.set('limit', '15');
+        const json = await apiClient.get(`/api/v1/registrations/my?${params.toString()}`, {
+          signal,
+        });
+        setRegistrations(Array.isArray(json?.data?.registrations) ? json.data.registrations : []);
+        setRegPagination(json?.data?.pagination || null);
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        const msg = getApiErrorMessage(err, 'Failed to load event registrations');
+        setRegError(msg);
+      } finally {
+        setRegLoading(false);
+      }
+    },
+    [regTimeframe, regPage]
+  );
+
+  useEffect(() => {
+    if (activeView !== 'registrations') return;
+    const controller = new AbortController();
+    fetchMyRegistrations(controller.signal);
+    return () => controller.abort();
+  }, [activeView, fetchMyRegistrations]);
+
+  const handleCancelEventRegistration = async (reg) => {
+    const eventId = reg?.eventId?._id || reg?.eventId;
+    if (!eventId || cancellingRegId) return;
+    try {
+      setCancellingRegId(reg._id);
+      await apiClient.post(`/api/v1/events/${eventId}/my-registration/cancel`, {
+        reason: 'Cancelled from My Registrations',
+      });
+      addToast('Event registration cancelled.', 'success');
+      await fetchMyRegistrations();
     } catch (err) {
-      console.error(err);
-      addToast('Failed to load personal tasks', 'error');
+      addToast(getApiErrorMessage(err, 'Failed to cancel registration'), 'error');
     } finally {
-      setLoading(false);
+      setCancellingRegId(null);
     }
   };
 
-  useEffect(() => {
-    fetchMyWork();
-  }, [selectedClubId, selectedPriority, selectedStatus]);
-
   const handleUpdateTaskStatus = async (taskId, newStatus) => {
+    if (updatingStatus) return;
     try {
       setUpdatingStatus(true);
-      const res = await fetch(`/api/v1/tasks/${taskId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to update task');
+      const taskObj = selectedTask && selectedTask._id === taskId ? selectedTask : tasks.find((t) => t._id === taskId);
+      const taskClubId = taskObj?.clubId?._id || taskObj?.clubId;
+      if (taskObj?.taskType === 'PROJECT' && taskClubId) {
+        await apiClient.put(`/api/v1/clubs/${taskClubId}/project-tasks/${taskId}`, {
+          status: newStatus,
+        });
+      } else {
+        await apiClient.put(`/api/v1/tasks/${taskId}`, { status: newStatus });
+      }
 
       addToast('Task status updated successfully', 'success');
       setSelectedTask((prev) => (prev ? { ...prev, status: newStatus } : null));
-      fetchMyWork();
+      await fetchMyWork();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to update task'), 'error');
     } finally {
       setUpdatingStatus(false);
     }
@@ -164,10 +243,157 @@ export function MyWork() {
             >
               <CalendarDays className="w-3.5 h-3.5" /> Calendar
             </button>
+            <button
+              onClick={() => setActiveView('registrations')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors ${
+                activeView === 'registrations'
+                  ? 'bg-surface text-forest-800 shadow-subtle'
+                  : 'text-charcoal-600 hover:text-charcoal-900'
+              }`}
+            >
+              <Ticket className="w-3.5 h-3.5" /> Registrations
+            </button>
           </div>
         }
       />
 
+      {activeView === 'registrations' ? (
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+            <div>
+              <h3 className="font-heading text-sm font-bold text-charcoal-900">
+                My Event Registrations
+              </h3>
+              <p className="text-xs text-charcoal-500">
+                View your confirmed seats, FIFO waitlist entries, digital passes, and past attendance history.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 text-xs">
+              {[
+                { key: 'UPCOMING', label: 'Upcoming' },
+                { key: 'PAST', label: 'Past' },
+                { key: 'ALL', label: 'All' },
+              ].map((tf) => (
+                <button
+                  key={tf.key}
+                  type="button"
+                  onClick={() => {
+                    setRegTimeframe(tf.key);
+                    setRegPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                    regTimeframe === tf.key
+                      ? 'bg-forest-700 text-white'
+                      : 'bg-subtle text-charcoal-700 hover:bg-muted'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {regLoading ? (
+            <div className="text-center py-10 text-xs text-charcoal-500">
+              Loading your event registrations…
+            </div>
+          ) : regError ? (
+            <div role="alert" className="text-center py-8 space-y-2 text-xs text-red-700">
+              <p>{regError}</p>
+              <Button size="sm" variant="outline" onClick={() => fetchMyRegistrations()}>
+                Retry
+              </Button>
+            </div>
+          ) : registrations.length === 0 ? (
+            <div className="text-center py-12 text-xs text-charcoal-400">
+              No event registrations found for the selected timeframe.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {registrations.map((reg) => {
+                const evt = reg.eventId || {};
+                const evtClubId = evt.clubId?._id || evt.clubId;
+                const canSelfCancel =
+                  (reg.status === 'CONFIRMED' || reg.status === 'WAITLISTED') &&
+                  evt.status !== 'ARCHIVED' &&
+                  evt.status !== 'COMPLETED' &&
+                  evt.registrationConfig?.allowCancellation !== false;
+
+                return (
+                  <div
+                    key={reg._id}
+                    className="p-3 rounded-lg border border-border bg-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-charcoal-900">
+                          {evt.title || 'Campus Event'}
+                        </span>
+                        <Badge
+                          variant={
+                            reg.status === 'CONFIRMED' || reg.status === 'ATTENDED'
+                              ? 'approved'
+                              : reg.status === 'WAITLISTED'
+                              ? 'proposed'
+                              : reg.status === 'NO_SHOW'
+                              ? 'urgent'
+                              : 'archived'
+                          }
+                          size="sm"
+                        >
+                          {reg.status}
+                        </Badge>
+                        {evt.clubId?.name && (
+                          <span className="text-[11px] font-medium text-forest-800">
+                            {evt.clubId.name}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-charcoal-500">
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {evt.startDate ? new Date(evt.startDate).toLocaleString() : 'Date TBD'}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <MapPin className="w-3 h-3" />
+                          {evt.venueName || 'Venue TBD'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      {evt._id && evtClubId && (
+                        <Link to={`/clubs/${evtClubId}/events/${evt._id}`}>
+                          <Button size="sm" variant="outline">
+                            Open Event Pass
+                          </Button>
+                        </Link>
+                      )}
+                      {canSelfCancel && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={cancellingRegId === reg._id}
+                          onClick={() => handleCancelEventRegistration(reg)}
+                        >
+                          {cancellingRegId === reg._id ? 'Cancelling…' : 'Cancel'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <PaginationBar
+            pagination={regPagination}
+            onPageChange={(nextPage) => setRegPage(nextPage)}
+            itemLabel="registrations"
+          />
+        </Card>
+      ) : (
+        <>
       {/* Quick Personal KPI Banner */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <Card className="p-3 text-center">
@@ -209,11 +435,14 @@ export function MyWork() {
             <span className="font-medium">Club:</span>
             <select
               value={selectedClubId}
-              onChange={(e) => setSelectedClubId(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSelectedClubId(e.target.value);
+              }}
               className="text-xs rounded border border-border bg-subtle px-2.5 py-1 text-charcoal-800 focus:outline-none focus:border-forest-700"
             >
               <option value="ALL">All Authorized Clubs</option>
-              {memberships.map((m) => (
+              {(memberships || []).map((m) => (
                 <option key={m.clubId?._id} value={m.clubId?._id}>
                   {m.clubId?.name} ({m.clubId?.code})
                 </option>
@@ -225,7 +454,10 @@ export function MyWork() {
             <span className="font-medium">Priority:</span>
             <select
               value={selectedPriority}
-              onChange={(e) => setSelectedPriority(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSelectedPriority(e.target.value);
+              }}
               className="text-xs rounded border border-border bg-subtle px-2.5 py-1 text-charcoal-800 focus:outline-none focus:border-forest-700"
             >
               <option value="ALL">All Priorities</option>
@@ -240,7 +472,10 @@ export function MyWork() {
             <span className="font-medium">Status:</span>
             <select
               value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setSelectedStatus(e.target.value);
+              }}
               className="text-xs rounded border border-border bg-subtle px-2.5 py-1 text-charcoal-800 focus:outline-none focus:border-forest-700"
             >
               <option value="ALL">All Statuses</option>
@@ -262,6 +497,14 @@ export function MyWork() {
       {loading ? (
         <Card className="text-center py-12 text-xs text-charcoal-500 font-medium">
           Loading assigned tasks…
+        </Card>
+      ) : errorMessage ? (
+        <Card role="alert" className="text-center py-10 space-y-3">
+          <AlertTriangle className="w-8 h-8 text-red-500 mx-auto" />
+          <p className="text-xs text-charcoal-700 font-medium">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={() => fetchMyWork()}>
+            Retry
+          </Button>
         </Card>
       ) : filteredTasks.length === 0 ? (
         <Card className="text-center py-12">
@@ -373,7 +616,7 @@ export function MyWork() {
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-charcoal-600">
-                      {t.eventId?.title || 'General Club Operations'}
+                      {t.eventId?.title || t.projectId?.title || t.sourceMeetingId?.title || 'General Club Operations'}
                     </td>
                     <td className="py-2.5 px-3">
                       <Badge
@@ -401,13 +644,15 @@ export function MyWork() {
                             ? 'approved'
                             : t.status === 'BLOCKED'
                             ? 'urgent'
+                            : t.status === 'REVIEW'
+                            ? 'proposed'
                             : t.status === 'IN_PROGRESS'
                             ? 'inProgress'
                             : 'default'
                         }
                         size="sm"
                       >
-                        {t.status.replace('_', ' ')}
+                        {(t.status || 'TODO').replace('_', ' ')}
                       </Badge>
                     </td>
                   </tr>
@@ -475,6 +720,36 @@ export function MyWork() {
               ))}
           </div>
         </Card>
+      )}
+
+      {pagination && pagination.totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-charcoal-600 pt-2">
+          <span>
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasPrevPage}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Previous
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pagination.hasNextPage}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+        </>
       )}
 
       {/* Task Details & Status Update Modal */}

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -32,6 +33,7 @@ export function StructureBuilder() {
 
   const [activeTab, setActiveTab] = useState('chart'); // 'chart' | 'positions' | 'departments'
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [structure, setStructure] = useState({
     club: null,
     departments: [],
@@ -51,6 +53,7 @@ export function StructureBuilder() {
     departmentId: '',
     parentPositionId: '',
     isLeadership: false,
+    isCritical: false,
     maxHolders: '',
     permissions: ['club.view_overview', 'events.view'],
   });
@@ -63,14 +66,13 @@ export function StructureBuilder() {
   const loadStructure = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/v1/clubs/${clubId}/structure`, { credentials: 'include' });
-      if (res.ok) {
-        const json = await res.json();
-        setStructure(json.data);
-      }
+      setLoadError('');
+      const json = await apiClient.get(`/api/v1/clubs/${clubId}/structure`);
+      setStructure(json.data);
     } catch (err) {
-      console.error(err);
-      addToast('Failed to load organization structure.', 'error');
+      const msg = getApiErrorMessage(err, 'Failed to load organization structure.');
+      setLoadError(msg);
+      addToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -94,6 +96,7 @@ export function StructureBuilder() {
       departmentId: parentNode?.departmentId || '',
       parentPositionId: parentNode?._id || '',
       isLeadership: false,
+      isCritical: false,
       maxHolders: '',
       permissions: ['club.view_overview', 'events.view'],
     });
@@ -109,6 +112,7 @@ export function StructureBuilder() {
       departmentId: pos.departmentId || '',
       parentPositionId: pos.parentPositionId || '',
       isLeadership: Boolean(pos.isLeadership),
+      isCritical: Boolean(pos.isCritical),
       maxHolders: pos.maxHolders ? String(pos.maxHolders) : '',
       permissions: pos.permissions || [],
     });
@@ -119,93 +123,65 @@ export function StructureBuilder() {
     e.preventDefault();
     setPosError('');
     try {
-      const url = editingPosition
-        ? `/api/v1/clubs/${clubId}/positions/${editingPosition._id}`
-        : `/api/v1/clubs/${clubId}/positions`;
-      const method = editingPosition ? 'PUT' : 'POST';
-
       const payload = {
         name: posForm.name.trim(),
         description: posForm.description.trim(),
         departmentId: posForm.departmentId || null,
         parentPositionId: posForm.parentPositionId || null,
         isLeadership: Boolean(posForm.isLeadership),
+        isCritical: Boolean(posForm.isCritical),
         maxHolders: posForm.maxHolders ? Number(posForm.maxHolders) : null,
         permissions: posForm.permissions,
       };
 
-      const res = await fetch(url, {
-        method,
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setPosError(json.error?.message || 'Unable to save position.');
-        return;
-      }
+      const json = editingPosition
+        ? await apiClient.put(`/api/v1/clubs/${clubId}/positions/${editingPosition._id}`, payload)
+        : await apiClient.post(`/api/v1/clubs/${clubId}/positions`, payload);
 
       addToast(
-        editingPosition ? `Updated "${posForm.name}"` : `Created "${posForm.name}"`,
+        json?.message || (editingPosition ? `Updated "${posForm.name}"` : `Created "${posForm.name}"`),
         'success'
       );
       setShowPositionModal(false);
       loadStructure();
     } catch (err) {
-      setPosError(err.message);
+      setPosError(getApiErrorMessage(err, 'Unable to save position.'));
     }
   };
 
   const handleDeletePosition = async (pos) => {
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/positions/${pos._id}`, {
-        method: 'DELETE',
-        credentials: 'include',
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Unable to delete position.');
-      addToast(json.message || `Removed "${pos.name}"`, 'success');
+      const json = await apiClient.delete(`/api/v1/clubs/${clubId}/positions/${pos._id}`);
+      addToast(json?.message || `Removed "${pos.name}"`, 'success');
       loadStructure();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Unable to delete position.'), 'error');
     }
   };
 
   const handleSaveDepartment = async (e) => {
     e.preventDefault();
     try {
-      const url = editingDept
-        ? `/api/v1/clubs/${clubId}/departments/${editingDept._id}`
-        : `/api/v1/clubs/${clubId}/departments`;
-      const method = editingDept ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(deptForm),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to save department.');
+      if (editingDept) {
+        await apiClient.put(`/api/v1/clubs/${clubId}/departments/${editingDept._id}`, deptForm);
+      } else {
+        await apiClient.post(`/api/v1/clubs/${clubId}/departments`, deptForm);
+      }
       addToast(editingDept ? 'Department updated.' : 'Department created.', 'success');
       setShowDeptModal(false);
       loadStructure();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to save department.'), 'error');
     }
   };
 
   const handleDeleteDepartment = async (dept) => {
     try {
-      const res = await fetch(`/api/v1/clubs/${clubId}/departments/${dept._id}`, {
-        method: 'DELETE',
-        credentials: 'include',
-      });
-      if (!res.ok) throw new Error('Could not delete department.');
+      await apiClient.delete(`/api/v1/clubs/${clubId}/departments/${dept._id}`);
       addToast(`Deleted team "${dept.name}"`, 'success');
       loadStructure();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Could not delete department.'), 'error');
     }
   };
 
@@ -278,6 +254,14 @@ export function StructureBuilder() {
 
       {loading ? (
         <div className="h-64 rounded-2xl bg-subtle animate-pulse" />
+      ) : loadError ? (
+        <div role="alert" className="p-6 rounded-2xl border border-coral-200 bg-coral-50/40 text-center space-y-3">
+          <AlertTriangle className="w-6 h-6 text-coral-600 mx-auto" />
+          <p className="text-xs font-medium text-coral-800">{loadError}</p>
+          <Button size="sm" variant="outline" onClick={loadStructure}>
+            Retry
+          </Button>
+        </div>
       ) : (
         <>
           {activeTab === 'chart' && (
@@ -328,6 +312,7 @@ export function StructureBuilder() {
                               <div className="flex items-center gap-2">
                                 <span className="font-heading font-bold text-ink">{pos.name}</span>
                                 {pos.isLeadership && <Badge variant="planning" size="sm">Lead</Badge>}
+                                {pos.isCritical && <Badge variant="urgent" size="sm">Critical</Badge>}
                               </div>
                               {pos.description && (
                                 <p className="text-xs text-mutedSlate line-clamp-1 mt-0.5">{pos.description}</p>
@@ -517,15 +502,26 @@ export function StructureBuilder() {
             placeholder="Summarize scope and responsibilities for future handover clarity..."
           />
 
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-            <input
-              type="checkbox"
-              checked={posForm.isLeadership}
-              onChange={(e) => setPosForm((p) => ({ ...p, isLeadership: e.target.checked }))}
-              className="rounded border-border text-brand-600"
-            />
-            <span>Feature in Overview Leadership Directory</span>
-          </label>
+          <div className="flex flex-wrap gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={posForm.isLeadership}
+                onChange={(e) => setPosForm((p) => ({ ...p, isLeadership: e.target.checked }))}
+                className="rounded border-border text-brand-600"
+              />
+              <span>Feature in Overview Leadership Directory</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={posForm.isCritical}
+                onChange={(e) => setPosForm((p) => ({ ...p, isCritical: e.target.checked }))}
+                className="rounded border-border text-coral-600"
+              />
+              <span>Critical Continuity Role (alerts if vacant or expiring without successor)</span>
+            </label>
+          </div>
 
           <PermissionMatrixEditor
             modules={structure.permissionsCatalogue || []}

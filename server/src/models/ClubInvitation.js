@@ -50,7 +50,7 @@ const clubInvitationSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['PENDING', 'ACCEPTED', 'REVOKED', 'EXPIRED'],
+      enum: ['PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'],
       default: 'PENDING',
       required: true,
       index: true,
@@ -59,11 +59,29 @@ const clubInvitationSchema = new mongoose.Schema(
       type: Date,
       required: true,
     },
+    lastSentAt: {
+      type: Date,
+      default: Date.now,
+    },
+    resendCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     acceptedAt: {
       type: Date,
       default: null,
     },
     acceptedByUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    declinedAt: {
+      type: Date,
+      default: null,
+    },
+    declinedByUserId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
@@ -84,6 +102,13 @@ const clubInvitationSchema = new mongoose.Schema(
 );
 
 clubInvitationSchema.index({ clubId: 1, email: 1, status: 1 });
+clubInvitationSchema.index(
+  { clubId: 1, email: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'PENDING' },
+  }
+);
 
 export const ClubInvitation = mongoose.model('ClubInvitation', clubInvitationSchema);
 

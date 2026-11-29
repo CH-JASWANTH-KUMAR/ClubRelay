@@ -34,12 +34,19 @@ const notificationSchema = new mongoose.Schema(
         'JOIN_APPROVED',
         'MEMBER_JOINED',
         'ORGANIZATION',
+        'EVENT_REGISTRATION',
+        'PROJECT',
+        'MEETING',
       ],
       default: 'SYSTEM',
     },
     link: {
       type: String,
       default: '',
+    },
+    dedupeKey: {
+      type: String,
+      default: undefined,
     },
     isRead: {
       type: Boolean,
@@ -52,5 +59,6 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index({ dedupeKey: 1 }, { unique: true, sparse: true });
 
 export const Notification = mongoose.model('Notification', notificationSchema);

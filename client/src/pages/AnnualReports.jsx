@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -17,15 +17,15 @@ import {
   CartesianGrid,
 } from 'recharts';
 import {
-  BarChart3,
   Download,
   Printer,
   Calendar,
   DollarSign,
   Users,
-  BookOpen,
   ArrowRightLeft,
-  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 
 export function AnnualReports() {
@@ -33,7 +33,9 @@ export function AnnualReports() {
   const { addToast } = useToast();
 
   const [reportData, setReportData] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
 
   const containerRef = useAnimeScope(
     ({ root, animate }) => {
@@ -48,23 +50,32 @@ export function AnnualReports() {
     [loading]
   );
 
-  useEffect(() => {
-    async function fetchReport() {
+  const fetchReport = useCallback(
+    async (signal) => {
+      if (!clubId) return;
       try {
         setLoading(true);
-        const res = await fetch(`/api/v1/clubs/${clubId}/reports/annual`);
-        if (res.ok) {
-          const json = await res.json();
-          setReportData(json.data);
-        }
+        setErrorMessage('');
+        const json = await apiClient.get(
+          `/api/v1/clubs/${clubId}/reports/annual?page=${page}&limit=50`,
+          { signal }
+        );
+        setReportData(json?.data || null);
       } catch (err) {
-        console.error(err);
+        if (err?.code === 'ABORT_ERROR') return;
+        setErrorMessage(getApiErrorMessage(err, 'Failed to load annual organization report.'));
       } finally {
         setLoading(false);
       }
-    }
-    if (clubId) fetchReport();
-  }, [clubId]);
+    },
+    [clubId, page]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchReport(controller.signal);
+    return () => controller.abort();
+  }, [fetchReport]);
 
   const handleDownloadCsv = () => {
     window.open(`/api/v1/clubs/${clubId}/reports/export/csv`, '_blank');
@@ -73,10 +84,16 @@ export function AnnualReports() {
 
   const summary = reportData?.summary;
   const club = reportData?.club;
-  const events = reportData?.events || [];
+  const events = Array.isArray(reportData?.events) ? reportData.events : [];
+  const pagination = reportData?.pagination || null;
+  const termName =
+    reportData?.academicTerm?.name ||
+    reportData?.academicYear ||
+    club?.activeTermId?.name ||
+    null;
 
   const chartData = events.map((e) => ({
-    name: e.title.length > 18 ? e.title.substring(0, 16) + '...' : e.title,
+    name: e.title && e.title.length > 18 ? `${e.title.substring(0, 16)}...` : e.title || 'Event',
     Expected: e.expectedAttendance || 0,
     Actual: e.actualAttendance || 0,
   }));
@@ -84,8 +101,10 @@ export function AnnualReports() {
   return (
     <div ref={containerRef} className="space-y-6">
       <PageHeader
-        title={`Annual Organization Performance Report`}
-        subtitle={`Official institutional audit for ${club?.name || 'Club'} · Academic Term 2025-2026`}
+        title="Annual Organization Performance Report"
+        subtitle={`Official institutional audit for ${club?.name || 'Club'} · ${
+          termName ? `Academic Term ${termName}` : 'Current term not configured'
+        }`}
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={handleDownloadCsv}>
@@ -97,6 +116,18 @@ export function AnnualReports() {
           </div>
         }
       />
+
+      {errorMessage && (
+        <Card role="alert" className="p-4 flex items-center justify-between gap-3 border-red-200 bg-red-50/40">
+          <div className="flex items-center gap-2 text-xs text-red-700 font-medium">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => fetchReport()}>
+            Retry
+          </Button>
+        </Card>
+      )}
 
       {/* KPI Cards Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -219,6 +250,34 @@ export function AnnualReports() {
             </tbody>
           </table>
         </div>
+
+        {pagination && pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between text-xs text-charcoal-600 pt-4 border-t border-border mt-4">
+            <span>
+              Page {pagination.page} of {pagination.totalPages} ({pagination.total} events)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!pagination.hasPrevPage}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Previous
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!pagination.hasNextPage}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
     </div>
   );

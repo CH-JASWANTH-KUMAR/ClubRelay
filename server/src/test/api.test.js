@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import request from 'supertest';
+import request from './helpers/testRequest.js';
 import { spawnSync } from 'child_process';
 import app from '../app.js';
 import { connectDB, disconnectDB } from '../config/db.js';
@@ -8,6 +8,7 @@ import {
   User,
   Club,
   Event,
+  EventTask,
   Handover,
   Membership,
   Campus,
@@ -673,6 +674,16 @@ describe('ClubRelay Production Engineering Hardening Test Suite', () => {
               ...process.env,
               NODE_ENV: 'production',
               JWT_SECRET: 'a_very_long_production_secret_32_characters_minimum!',
+              CSRF_SECRET: 'b_very_long_production_csrf_secret_32_characters_min!',
+              EMAIL_OUTBOX_ENCRYPTION_KEY: 'c_very_long_outbox_encryption_key_32_characters_min!',
+              EMAIL_PROVIDER: 'resend',
+              EMAIL_FROM: 'ClubRelay <noreply@clubrelay.edu>',
+              RESEND_API_KEY: 're_test_valid_placeholder_key',
+              STORAGE_PROVIDER: 's3',
+              STORAGE_BUCKET: 'clubrelay-prod-attachments',
+              STORAGE_REGION: 'us-east-1',
+              STORAGE_ACCESS_KEY_ID: 'AKIATESTPLACEHOLDER123',
+              STORAGE_SECRET_ACCESS_KEY: 'secret_test_placeholder_key_value_1234',
               CLIENT_ORIGIN: 'https://clubrelay.edu,https://admin.clubrelay.edu',
               MONGODB_URI: 'mongodb+srv://user:pass@cluster0.mongodb.net/prod',
             },
@@ -1359,9 +1370,21 @@ describe('ClubRelay Production Engineering Hardening Test Suite', () => {
           acknowledgedAt: new Date(),
         });
 
+        const davidOpenTasks = await EventTask.find({
+          clubId: gdgClubId,
+          assigneeId: davidUser._id,
+          status: { $ne: 'DONE' },
+        });
+
         const res = await request(app)
           .post(`/api/v1/clubs/${gdgClubId}/handovers/${secretaryHandover._id}/complete`)
-          .set('Cookie', campusAdminCookie);
+          .set('Cookie', campusAdminCookie)
+          .send({
+            rolloverDecisions: davidOpenTasks.map((t) => ({
+              taskId: t._id.toString(),
+              action: 'KEEP_OPEN',
+            })),
+          });
 
         expect(res.status).toBe(200);
         expect(res.body.success).toBe(true);

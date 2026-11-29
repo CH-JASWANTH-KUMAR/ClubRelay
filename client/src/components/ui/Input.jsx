@@ -1,4 +1,4 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useId } from 'react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -6,7 +6,8 @@ export const Input = forwardRef(function Input(
   { label, error, helperText, className = '', id, ...props },
   ref
 ) {
-  const inputId = id || props.name;
+  const autoId = useId();
+  const inputId = id || props.name || autoId;
 
   return (
     <div className="w-full">
@@ -38,7 +39,8 @@ export const Textarea = forwardRef(function Textarea(
   { label, error, helperText, className = '', id, rows = 3, ...props },
   ref
 ) {
-  const inputId = id || props.name;
+  const autoId = useId();
+  const inputId = id || props.name || autoId;
 
   return (
     <div className="w-full">

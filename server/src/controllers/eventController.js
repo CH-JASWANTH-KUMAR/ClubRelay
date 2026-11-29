@@ -3,14 +3,20 @@ import {
   Event,
   EventTask,
   EventTemplate,
+  EventRegistration,
   Approval,
   Notification,
   AuditLog,
-  Club,
-  AcademicTerm,
-  Membership,
 } from '../models/index.js';
-import { resolveClubAccess } from '../services/rbacService.js';
+import {
+  evaluateEventAudienceEligibility,
+  getEventRegistrationSummary,
+  notifyRegistrantsOfEventCancellation,
+} from '../services/eventOperationsService.js';
+import { resolveClubAccess, resolveClubActiveTerm } from '../services/rbacService.js';
+import { markParentAttachmentsDeletePending } from '../services/attachmentCleanupService.js';
+import { withSerializableTransaction } from '../services/membershipService.js';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
 const createEventSchema = z
   .object({
@@ -56,36 +62,33 @@ const retrospectiveSchema = z
   })
   .strict();
 
-// Helper to determine user's role rank in the event's club
-async function getUserClubRole(campusId, clubId, userId) {
-  const membership = await Membership.findOne({
-    campusId,
-    clubId,
-    userId,
-    status: 'ACTIVE',
-  });
-  return membership ? membership.clubRole : null;
-}
-
 export async function listClubEvents(req, res, next) {
   try {
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
     const filter = {
-      clubId: req.params.clubId,
-      campusId: req.campusId,
+      clubId: req.club._id,
     };
 
     if (req.query.status) {
       filter.status = req.query.status;
     }
 
-    const events = await Event.find(filter)
-      .populate('leadOrganizerId', 'fullName email avatarUrl')
-      .populate('academicTermId', 'name')
-      .sort({ startDate: -1 });
+    const [events, total] = await Promise.all([
+      Event.find(filter)
+        .populate('leadOrganizerId', 'fullName email avatarUrl')
+        .populate('academicTermId', 'name')
+        .sort({ startDate: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit),
+      Event.countDocuments(filter),
+    ]);
 
     return res.json({
       success: true,
-      data: { events },
+      data: {
+        events,
+        pagination: buildPaginationMeta({ page, limit, total }),
+      },
     });
   } catch (err) {
     next(err);
@@ -95,29 +98,25 @@ export async function listClubEvents(req, res, next) {
 export async function createEvent(req, res, next) {
   try {
     const data = createEventSchema.parse(req.body);
+    const club = req.club;
+    const clubCampusId = club.campusId || null;
 
-    const club = await Club.findOne({
-      _id: req.params.clubId,
-      campusId: req.campusId,
-    });
-
-    if (!club) {
-      return res.status(404).json({
+    // Resolve club-authoritative active academic term (never shares campusId: null across orgs)
+    const currentTerm = await resolveClubActiveTerm(club);
+    if (!currentTerm) {
+      return res.status(400).json({
         success: false,
-        error: { code: 'CLUB_NOT_FOUND', message: 'Club not found in your campus.' },
+        error: {
+          code: 'NO_ACTIVE_ACADEMIC_TERM',
+          message: 'No active academic term is configured for this organization.',
+        },
       });
     }
 
-    // Get current term
-    const currentTerm = await AcademicTerm.findOne({
-      campusId: req.campusId,
-      isCurrent: true,
-    });
-
     const event = await Event.create({
-      campusId: req.campusId,
+      campusId: clubCampusId,
       clubId: club._id,
-      academicTermId: currentTerm ? currentTerm._id : null,
+      academicTermId: currentTerm._id,
       leadOrganizerId: req.user._id,
       title: data.title,
       description: data.description || '',
@@ -139,7 +138,7 @@ export async function createEvent(req, res, next) {
         const taskDocs = template.defaultTasks.map((t) => {
           const dueDate = new Date(event.startDate.getTime() - t.leadDaysBefore * 24 * 3600 * 1000);
           return {
-            campusId: req.campusId,
+            campusId: clubCampusId,
             clubId: club._id,
             eventId: event._id,
             title: t.title,
@@ -154,7 +153,7 @@ export async function createEvent(req, res, next) {
     }
 
     await AuditLog.create({
-      campusId: req.campusId,
+      campusId: clubCampusId,
       clubId: club._id,
       actorId: req.user._id,
       action: 'EVENT_CREATED',
@@ -174,18 +173,16 @@ export async function createEvent(req, res, next) {
 
 export async function getEvent(req, res, next) {
   try {
-    const event = await Event.findOne({
-      _id: req.params.eventId,
-      campusId: req.campusId,
-    })
+    const event = await Event.findById(req.params.eventId)
       .populate('leadOrganizerId', 'fullName email avatarUrl department')
-      .populate('clubId', 'name code category facultyCoordinatorId campusId workspaceOwnerId activeTermId')
-      .populate('academicTermId', 'name isCurrent');
+      .populate('clubId', 'name code category facultyCoordinatorId campusId workspaceOwnerId activeTermId structureMode')
+      .populate('academicTermId', 'name isCurrent')
+      .populate('projectId', 'title status');
 
-    if (!event) {
+    if (!event || !event.clubId) {
       return res.status(404).json({
         success: false,
-        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your campus.' },
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
       });
     }
 
@@ -195,7 +192,22 @@ export async function getEvent(req, res, next) {
       allowAssignedFaculty: true,
     });
 
-    if (!access.allowed || !access.capabilities.has('events.view')) {
+    const canViewAsClubMember = access.allowed && access.capabilities.has('events.view');
+    let canViewAsAudience = false;
+
+    if (!canViewAsClubMember && event.registrationConfig?.enabled) {
+      const eligibility = await evaluateEventAudienceEligibility(req.user, event, club);
+      const existingReg = await EventRegistration.exists({
+        eventId: event._id,
+        clubId: club._id,
+        userId: req.user._id,
+      });
+      if (eligibility.eligible || Boolean(existingReg)) {
+        canViewAsAudience = true;
+      }
+    }
+
+    if (!canViewAsClubMember && !canViewAsAudience) {
       return res.status(403).json({
         success: false,
         error: {
@@ -205,13 +217,26 @@ export async function getEvent(req, res, next) {
       });
     }
 
-    const [tasks, approvals] = await Promise.all([
-      EventTask.find({ eventId: event._id })
-        .populate('assigneeId', 'fullName email avatarUrl')
-        .sort({ dueDate: 1 }),
-      Approval.find({ eventId: event._id })
-        .populate('reviewerId', 'fullName email avatarUrl')
-        .sort({ decidedAt: -1 }),
+    const [tasks, approvals, registrationSummary, myRegistration] = await Promise.all([
+      canViewAsClubMember
+        ? EventTask.find({ eventId: event._id })
+            .populate('assigneeId', 'fullName email avatarUrl')
+            .sort({ dueDate: 1 })
+        : Promise.resolve([]),
+      canViewAsClubMember
+        ? Approval.find({ eventId: event._id })
+            .populate('reviewerId', 'fullName email avatarUrl')
+            .sort({ decidedAt: -1 })
+        : Promise.resolve([]),
+      getEventRegistrationSummary(event),
+      EventRegistration.findOne({
+        eventId: event._id,
+        clubId: club._id,
+        userId: req.user._id,
+        isActiveRegistration: true,
+      })
+        .select('-ticketDigest')
+        .lean(),
     ]);
 
     return res.json({
@@ -220,6 +245,8 @@ export async function getEvent(req, res, next) {
         event,
         tasks,
         approvals,
+        registrationSummary,
+        myRegistration: myRegistration || null,
       },
     });
   } catch (err) {
@@ -231,33 +258,36 @@ export async function updateEvent(req, res, next) {
   try {
     const data = updateEventSchema.parse(req.body);
 
-    const event = await Event.findOne({
-      _id: req.params.eventId,
-      campusId: req.campusId,
-    });
+    const event = await Event.findById(req.params.eventId);
 
     if (!event) {
       return res.status(404).json({
         success: false,
-        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your campus.' },
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
       });
     }
 
-    const access = await resolveClubAccess(req.user, event.clubId, { allowCampusAdmin: true });
-    const isLeadOrganizer =
-      access.isActiveMember && event.leadOrganizerId?.toString() === req.user._id.toString();
-    const isExecutive =
-      access.capabilities.has('events.edit') ||
-      access.capabilities.has('club.manage_settings') ||
-      ['PRESIDENT', 'SECRETARY'].includes(access.legacyRoleEquivalent);
-    const isCampusAdmin = access.isCampusAdmin;
-
-    if (!isLeadOrganizer && !isExecutive && !isCampusAdmin) {
+    const access = await resolveClubAccess(req.user, event.clubId, { allowCampusAdmin: false });
+    if (!access.allowed) {
       return res.status(403).json({
         success: false,
         error: {
           code: 'FORBIDDEN_EVENT_UPDATE',
-          message: 'Only event lead organizers, club executive officers, or campus admins can update event details.',
+          message: 'Access denied: You are not an active member of this organization.',
+        },
+      });
+    }
+
+    const isLeadOrganizer =
+      access.isActiveMember && event.leadOrganizerId?.toString() === req.user._id.toString();
+    const canEditEvents = access.capabilities.has('events.edit');
+
+    if (!isLeadOrganizer && !canEditEvents) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_EVENT_UPDATE',
+          message: 'Requires explicit events.edit capability or event lead organizer role.',
         },
       });
     }
@@ -273,6 +303,7 @@ export async function updateEvent(req, res, next) {
       });
     }
 
+    const previousStatus = event.status;
     // State Transition System
     if (data.status && data.status !== event.status) {
       const current = event.status;
@@ -284,7 +315,7 @@ export async function updateEvent(req, res, next) {
         allowed = true; // Board advances approved event into active planning
       } else if (current === 'PLANNING' && target === 'IN_PROGRESS') {
         allowed = true; // Board starts event execution
-      } else if (target === 'ARCHIVED' && (isExecutive || isCampusAdmin) && current !== 'COMPLETED') {
+      } else if (target === 'ARCHIVED' && canEditEvents && current !== 'COMPLETED') {
         allowed = true; // Cancellation or administrative archive
       } else if (target === 'COMPLETED') {
         return res.status(400).json({
@@ -339,8 +370,17 @@ export async function updateEvent(req, res, next) {
 
     await event.save();
 
+    if (previousStatus !== 'ARCHIVED' && event.status === 'ARCHIVED') {
+      try {
+        await notifyRegistrantsOfEventCancellation(event);
+      } catch (commErr) {
+        console.error('[Event Cancellation Comms] Non-fatal dispatch error:', commErr);
+      }
+    }
+
+    const clubCampusId = access.club?.campusId || null;
     await AuditLog.create({
-      campusId: req.campusId,
+      campusId: clubCampusId,
       clubId: event.clubId,
       actorId: req.user._id,
       action: 'EVENT_UPDATED',
@@ -364,35 +404,32 @@ export async function updateEvent(req, res, next) {
 
 export async function submitProposal(req, res, next) {
   try {
-    const event = await Event.findOne({
-      _id: req.params.eventId,
-      campusId: req.campusId,
-    }).populate('clubId');
+    const event = await Event.findById(req.params.eventId).populate('clubId');
 
-    if (!event) {
+    if (!event || !event.clubId) {
       return res.status(404).json({
         success: false,
-        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your campus.' },
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
       });
     }
 
     const access = await resolveClubAccess(req.user, event.clubId._id || event.clubId, {
-      allowCampusAdmin: true,
+      allowCampusAdmin: false,
     });
     const isLeadOrganizer =
       access.isActiveMember && event.leadOrganizerId?.toString() === req.user._id.toString();
     const canSubmit =
-      isLeadOrganizer ||
-      access.capabilities.has('events.submit_for_approval') ||
-      access.capabilities.has('events.edit') ||
-      ['PRESIDENT', 'SECRETARY', 'CORE_TEAM'].includes(access.legacyRoleEquivalent);
+      access.allowed &&
+      (isLeadOrganizer ||
+        access.capabilities.has('events.submit_for_approval') ||
+        access.capabilities.has('events.edit'));
 
     if (!canSubmit) {
       return res.status(403).json({
         success: false,
         error: {
           code: 'FORBIDDEN_PROPOSAL_SUBMIT',
-          message: 'Only event lead organizers or club core team members can submit proposals.',
+          message: 'Requires events.submit_for_approval or events.edit capability, or event lead organizer role.',
         },
       });
     }
@@ -408,25 +445,31 @@ export async function submitProposal(req, res, next) {
       });
     }
 
-    event.status = 'PROPOSED';
-    await event.save();
-
     // Find faculty coordinator
     const facultyId = event.clubId.facultyCoordinatorId;
+    const clubCampusId = event.clubId.campusId || null;
+
+    const notes =
+      typeof req.body?.submissionNotes === 'string' && req.body.submissionNotes.trim()
+        ? req.body.submissionNotes.trim()
+        : 'Event submitted for formal faculty review.';
 
     const approval = await Approval.create({
-      campusId: req.campusId,
+      campusId: clubCampusId,
       clubId: event.clubId._id,
       eventId: event._id,
       reviewerId: facultyId || null,
       decision: 'PENDING',
-      comments: req.body.submissionNotes || 'Event submitted for formal faculty review.',
+      comments: notes,
       revisionNumber: 1,
     });
 
+    event.status = 'PROPOSED';
+    await event.save();
+
     if (facultyId) {
       await Notification.create({
-        campusId: req.campusId,
+        campusId: clubCampusId,
         userId: facultyId,
         title: 'New Event Proposal Submitted',
         message: `${event.clubId.name} submitted "${event.title}" for review.`,
@@ -436,7 +479,7 @@ export async function submitProposal(req, res, next) {
     }
 
     await AuditLog.create({
-      campusId: req.campusId,
+      campusId: clubCampusId,
       clubId: event.clubId._id,
       actorId: req.user._id,
       action: 'PROPOSAL_SUBMITTED',
@@ -458,32 +501,26 @@ export async function saveRetrospective(req, res, next) {
   try {
     const data = retrospectiveSchema.parse(req.body);
 
-    const event = await Event.findOne({
-      _id: req.params.eventId,
-      campusId: req.campusId,
-    });
+    const event = await Event.findById(req.params.eventId);
 
     if (!event) {
       return res.status(404).json({
         success: false,
-        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your campus.' },
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
       });
     }
 
-    const access = await resolveClubAccess(req.user, event.clubId, { allowCampusAdmin: true });
+    const access = await resolveClubAccess(req.user, event.clubId, { allowCampusAdmin: false });
     const isLeadOrganizer =
       access.isActiveMember && event.leadOrganizerId?.toString() === req.user._id.toString();
-    const isExecutive =
-      access.capabilities.has('events.edit') ||
-      ['PRESIDENT', 'SECRETARY'].includes(access.legacyRoleEquivalent);
-    const isCampusAdmin = access.isCampusAdmin;
+    const canEditEvents = access.allowed && access.capabilities.has('events.edit');
 
-    if (!isLeadOrganizer && !isExecutive && !isCampusAdmin) {
+    if (!access.allowed || (!isLeadOrganizer && !canEditEvents)) {
       return res.status(403).json({
         success: false,
         error: {
           code: 'FORBIDDEN_RETROSPECTIVE',
-          message: 'Only event lead organizers or club executives can record or update retrospectives.',
+          message: 'Requires events.edit capability or event lead organizer role to record retrospectives.',
         },
       });
     }
@@ -514,7 +551,7 @@ export async function saveRetrospective(req, res, next) {
     await event.save();
 
     await AuditLog.create({
-      campusId: req.campusId,
+      campusId: access.club?.campusId || null,
       clubId: event.clubId,
       actorId: req.user._id,
       action: 'EVENT_COMPLETED_RETROSPECTIVE',
@@ -539,6 +576,72 @@ export async function listEventTemplates(req, res, next) {
     return res.json({
       success: true,
       data: { templates },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteEvent(req, res, next) {
+  try {
+    const event = await Event.findById(req.params.eventId);
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'EVENT_NOT_FOUND', message: 'Event not found in your workspace.' },
+      });
+    }
+
+    const access = await resolveClubAccess(req.user, event.clubId, { allowCampusAdmin: false });
+    if (!access.allowed || !access.capabilities.has('events.delete')) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_EVENT_DELETE',
+          message: 'Requires explicit events.delete capability inside this organization.',
+        },
+      });
+    }
+
+    if (event.status !== 'DRAFT') {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'EVENT_NOT_DRAFT',
+          message: 'Only DRAFT events may be permanently deleted.',
+        },
+      });
+    }
+
+    await withSerializableTransaction(async (session) => {
+      await markParentAttachmentsDeletePending({
+        clubId: event.clubId,
+        parentType: 'EVENT',
+        parentId: event._id,
+        deletedById: req.user._id,
+        session,
+      });
+      await EventTask.deleteMany({ eventId: event._id, clubId: event.clubId }, { session });
+      await Event.deleteOne({ _id: event._id, clubId: event.clubId }, { session });
+      await AuditLog.create(
+        [
+          {
+            campusId: access.club?.campusId || null,
+            clubId: event.clubId,
+            actorId: req.user._id,
+            action: 'EVENT_DELETED',
+            targetType: 'Event',
+            targetId: event._id,
+            metadata: { title: event.title },
+          },
+        ],
+        { session }
+      );
+    });
+
+    return res.json({
+      success: true,
+      message: 'Draft event removed and linked attachments scheduled for storage cleanup.',
     });
   } catch (err) {
     next(err);

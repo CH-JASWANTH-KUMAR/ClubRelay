@@ -81,6 +81,13 @@ const clubPositionAssignmentSchema = new mongoose.Schema(
 clubPositionAssignmentSchema.index({ clubId: 1, userId: 1, status: 1 });
 clubPositionAssignmentSchema.index({ clubId: 1, positionId: 1, status: 1 });
 clubPositionAssignmentSchema.index({ clubId: 1, academicTermId: 1, status: 1 });
+clubPositionAssignmentSchema.index(
+  { clubId: 1, userId: 1, positionId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'ACTIVE' },
+  }
+);
 
 export const ClubPositionAssignment = mongoose.model(
   'ClubPositionAssignment',

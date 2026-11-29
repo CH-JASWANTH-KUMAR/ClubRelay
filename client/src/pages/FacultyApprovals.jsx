@@ -1,31 +1,29 @@
-import React, { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useToast } from '../context/ToastContext';
-import { Card, CardHeader } from '../components/ui/Card';
+import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { Textarea } from '../components/ui/Input';
 import { PageHeader } from '../components/layout/PageHeader';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
   FileCheck2,
   CheckCircle2,
   AlertTriangle,
   XCircle,
-  Calendar,
-  DollarSign,
-  Users,
-  MapPin,
-  Clock,
 } from 'lucide-react';
 
 export function FacultyApprovals() {
-  const { user } = useAuth();
   const { addToast } = useToast();
 
   const [approvals, setApprovals] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
 
   // Review Modal state
   const [selectedApproval, setSelectedApproval] = useState(null);
@@ -46,44 +44,50 @@ export function FacultyApprovals() {
     [approvals.length]
   );
 
-  const fetchApprovals = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/v1/approvals/pending');
-      if (res.ok) {
-        const json = await res.json();
-        setApprovals(json.data.approvals || []);
+  const fetchApprovals = useCallback(
+    async (signal) => {
+      try {
+        setLoading(true);
+        setErrorMessage('');
+        const json = await apiClient.get(
+          `/api/v1/approvals/pending?page=${page}&limit=20`,
+          { signal }
+        );
+        setApprovals(Array.isArray(json?.data?.approvals) ? json.data.approvals : []);
+        setPagination(json?.data?.pagination || null);
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        setApprovals([]);
+        setErrorMessage(getApiErrorMessage(err, 'Failed to load pending approvals.'));
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [page]
+  );
 
   useEffect(() => {
-    fetchApprovals();
-  }, []);
+    const controller = new AbortController();
+    fetchApprovals(controller.signal);
+    return () => controller.abort();
+  }, [fetchApprovals]);
 
   const handleReviewSubmit = async (e) => {
     e.preventDefault();
     setSubmitting(true);
     try {
       const eventId = selectedApproval.eventId?._id;
-      const res = await fetch(`/api/v1/approvals/events/${eventId}/review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, comments }),
+      const json = await apiClient.post(`/api/v1/approvals/events/${eventId}/review`, {
+        decision,
+        comments,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message || 'Failed to submit review');
 
       addToast(json.message || 'Review submitted successfully', 'success');
       setSelectedApproval(null);
       setComments('');
-      fetchApprovals();
+      await fetchApprovals();
     } catch (err) {
-      addToast(err.message, 'error');
+      addToast(getApiErrorMessage(err, 'Failed to submit review'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -96,7 +100,19 @@ export function FacultyApprovals() {
         subtitle="Review student organization event proposals, evaluate budget requests, and ensure campus policy compliance"
       />
 
-      {approvals.length === 0 ? (
+      {loading ? (
+        <Card className="text-center py-12 text-xs text-charcoal-400">
+          Loading pending approval requests...
+        </Card>
+      ) : errorMessage ? (
+        <Card className="text-center py-10 space-y-2">
+          <AlertTriangle className="w-5 h-5 text-coral-600 mx-auto" />
+          <p className="text-xs text-coral-700">{errorMessage}</p>
+          <Button size="sm" variant="outline" onClick={() => fetchApprovals()}>
+            Retry
+          </Button>
+        </Card>
+      ) : approvals.length === 0 ? (
         <Card className="text-center py-12 text-xs text-charcoal-400">
           <FileCheck2 className="w-10 h-10 text-forest-700 mx-auto mb-2 opacity-50" />
           <h4 className="text-sm font-semibold text-charcoal-900">All proposals reviewed</h4>
@@ -188,6 +204,12 @@ export function FacultyApprovals() {
           })}
         </div>
       )}
+
+      <PaginationBar
+        pagination={pagination}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        itemLabel="approvals"
+      />
 
       {/* Review Modal */}
       <Modal

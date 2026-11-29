@@ -1,4 +1,4 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useId } from 'react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -6,7 +6,8 @@ export const Select = forwardRef(function Select(
   { label, error, helperText, options = [], children, className = '', id, ...props },
   ref
 ) {
-  const selectId = id || props.name;
+  const autoId = useId();
+  const selectId = id || props.name || autoId;
 
   return (
     <div className="w-full">

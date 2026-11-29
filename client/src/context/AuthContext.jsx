@@ -1,4 +1,125 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { apiClient, resetCsrfCache } from '../lib/apiClient';
+
+const CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS = new Set([
+  'club.view_overview',
+  'club.manage_settings',
+  'club.manage_structure',
+  'club.manage_terms',
+  'club.transfer_ownership',
+  'members.view',
+  'members.view_sensitive',
+  'members.invite',
+  'members.approve_requests',
+  'members.manage',
+  'members.assign_positions',
+  'events.view',
+  'projects.view',
+  'tasks.view',
+  'knowledge.view',
+  'contacts.view',
+  'decisions.view',
+  'meetings.view',
+  'announcements.view',
+  'reports.view',
+  'reports.export',
+  'handover.view',
+  'handover.manage_all',
+  'handover.approve',
+]);
+
+const LEGACY_ROLE_FALLBACK_PERMISSIONS = {
+  SECRETARY: new Set([
+    'club.view_overview',
+    'club.manage_settings',
+    'club.manage_structure',
+    'club.manage_terms',
+    'members.view',
+    'members.view_sensitive',
+    'members.invite',
+    'members.approve_requests',
+    'members.manage',
+    'members.assign_positions',
+    'events.view',
+    'events.create',
+    'events.edit',
+    'events.delete',
+    'events.submit_for_approval',
+    'events.approve_internal',
+    'projects.view',
+    'projects.create',
+    'projects.edit',
+    'projects.assign_tasks',
+    'projects.manage_tasks',
+    'meetings.view',
+    'meetings.create',
+    'meetings.edit',
+    'meetings.manage_attendance',
+    'tasks.view',
+    'tasks.manage',
+    'tasks.update_own',
+    'knowledge.view',
+    'knowledge.create',
+    'knowledge.edit',
+    'contacts.view',
+    'contacts.create',
+    'contacts.edit',
+    'decisions.view',
+    'decisions.record',
+    'announcements.view',
+    'announcements.publish',
+    'reports.view',
+    'reports.export',
+    'handover.view',
+    'handover.manage_own',
+  ]),
+  CORE_TEAM: new Set([
+    'club.view_overview',
+    'members.view',
+    'events.view',
+    'events.create',
+    'events.edit',
+    'events.submit_for_approval',
+    'projects.view',
+    'projects.create',
+    'projects.edit',
+    'projects.assign_tasks',
+    'projects.manage_tasks',
+    'meetings.view',
+    'meetings.create',
+    'meetings.edit',
+    'meetings.manage_attendance',
+    'tasks.view',
+    'tasks.manage',
+    'tasks.update_own',
+    'knowledge.view',
+    'knowledge.create',
+    'knowledge.edit',
+    'contacts.view',
+    'contacts.create',
+    'contacts.edit',
+    'decisions.view',
+    'meetings.view',
+    'announcements.view',
+    'reports.view',
+    'handover.view',
+    'handover.manage_own',
+  ]),
+  GENERAL_MEMBER: new Set([
+    'club.view_overview',
+    'members.view',
+    'events.view',
+    'projects.view',
+    'tasks.view',
+    'tasks.update_own',
+    'knowledge.view',
+    'contacts.view',
+    'decisions.view',
+    'meetings.view',
+    'announcements.view',
+    'reports.view',
+  ]),
+};
 
 export const AuthContext = createContext(null);
 
@@ -9,30 +130,21 @@ export function AuthProvider({ children }) {
 
   const fetchCurrentUser = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/auth/me', {
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (res.ok) {
-        const json = await res.json();
-        setUser(json.data.user);
-        if (json.data.user.memberships && json.data.user.memberships.length > 0) {
-          const serverActiveId = json.data.user.lastActiveClubId;
-          const storedClubId = localStorage.getItem('clubrelay_active_club');
-          const matched =
-            json.data.user.memberships.find((m) => m.clubId && m.clubId._id === serverActiveId) ||
-            json.data.user.memberships.find((m) => m.clubId && m.clubId._id === storedClubId);
-          setActiveClub(matched ? matched.clubId : json.data.user.memberships[0].clubId);
-        } else {
-          setActiveClub(null);
-        }
+      const json = await apiClient.get('/api/v1/auth/me');
+      setUser(json?.data?.user || null);
+      if (json?.data?.user?.memberships && json.data.user.memberships.length > 0) {
+        const serverActiveId = json.data.user.lastActiveClubId;
+        const storedClubId = localStorage.getItem('clubrelay_active_club');
+        const matched =
+          json.data.user.memberships.find((m) => m.clubId && m.clubId._id === serverActiveId) ||
+          json.data.user.memberships.find((m) => m.clubId && m.clubId._id === storedClubId);
+        setActiveClub(matched ? matched.clubId : json.data.user.memberships[0].clubId);
       } else {
-        setUser(null);
         setActiveClub(null);
       }
-    } catch (err) {
-      console.error('[AuthContext] Failed to fetch current user:', err);
+    } catch {
       setUser(null);
+      setActiveClub(null);
     } finally {
       setLoading(false);
     }
@@ -43,16 +155,7 @@ export function AuthProvider({ children }) {
   }, [fetchCurrentUser]);
 
   const login = async (email, password) => {
-    const res = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json.error?.message || 'Login failed');
-    }
+    const json = await apiClient.post('/api/v1/auth/login', { email, password });
     setUser(json.data.user);
     if (json.data.user.memberships && json.data.user.memberships.length > 0) {
       const serverActiveId = json.data.user.lastActiveClubId;
@@ -73,32 +176,23 @@ export function AuthProvider({ children }) {
   };
 
   const register = async ({ fullName, email, password, accountType }) => {
-    const res = await fetch('/api/v1/auth/register', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fullName,
-        email,
-        password,
-        ...(accountType ? { accountType } : {}),
-      }),
+    return apiClient.post('/api/v1/auth/register', {
+      fullName,
+      email,
+      password,
+      ...(accountType ? { accountType } : {}),
     });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json.error?.message || 'Could not create account');
-    }
-    return json;
   };
 
   const logout = async () => {
     try {
-      await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' });
-    } catch (e) {
-      console.error(e);
+      await apiClient.post('/api/v1/auth/logout');
+    } catch {
+      // Clear local session state even if server logout call fails
     }
     setUser(null);
     setActiveClub(null);
+    resetCsrfCache();
     localStorage.removeItem('clubrelay_active_club');
   };
 
@@ -106,12 +200,7 @@ export function AuthProvider({ children }) {
     setActiveClub(club);
     if (club && club._id) {
       localStorage.setItem('clubrelay_active_club', club._id);
-      fetch('/api/v1/auth/active-club', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clubId: club._id }),
-      }).catch(() => {});
+      apiClient.put('/api/v1/auth/active-club', { clubId: club._id }).catch(() => {});
     }
   };
 
@@ -127,22 +216,47 @@ export function AuthProvider({ children }) {
   const hasClubCapability = useCallback(
     (capability, targetClubId) => {
       if (!user) return false;
-      if (user.campusRole === 'CAMPUS_ADMIN') return true;
       const membership = getMembershipForClub(targetClubId);
-      if (!membership) return false;
-      if (Array.isArray(membership.capabilities)) {
-        return membership.capabilities.includes(capability);
+
+      // Explicit resolved server capability array is always authoritative for club members/owners
+      if (membership && Array.isArray(membership.capabilities)) {
+        if (membership.capabilities.includes(capability)) return true;
       }
-      // Fallback for unit-test mocks without explicit capabilities array
+
+      // Campus Admin gets ONLY explicit campus governance permissions on same-campus clubs
+      if (user.campusRole === 'CAMPUS_ADMIN') {
+        const userCampusId = user.campusId?._id || user.campusId || null;
+        const clubObj =
+          membership?.clubId ||
+          (activeClub && (!targetClubId || activeClub._id === targetClubId) ? activeClub : null);
+        const clubCampusId = clubObj?.campusId?._id || clubObj?.campusId || null;
+        if (
+          userCampusId &&
+          clubCampusId &&
+          userCampusId.toString() === clubCampusId.toString() &&
+          CAMPUS_ADMIN_GOVERNANCE_PERMISSIONS.has(capability)
+        ) {
+          return true;
+        }
+        return false;
+      }
+
+      if (!membership) return false;
+
+      // In CUSTOM structure mode without a precomputed capabilities array, deny instead of assuming legacy roles
+      if (membership.clubId?.structureMode === 'CUSTOM') {
+        return false;
+      }
+
+      // Strictly legacy Membership fallback when server capabilities are absent in older mocks
       const role = membership.clubRole;
       if (role === 'PRESIDENT') return true;
-      if (role === 'SECRETARY') return capability !== 'club.transfer_ownership';
-      if (role === 'CORE_TEAM') {
-        return !['members.manage', 'club.transfer_ownership', 'club.manage_settings', 'decisions.record'].includes(capability);
+      if (role && LEGACY_ROLE_FALLBACK_PERMISSIONS[role]) {
+        return LEGACY_ROLE_FALLBACK_PERMISSIONS[role].has(capability);
       }
-      return capability.endsWith('.view') || capability === 'club.view_overview';
+      return false;
     },
-    [user, getMembershipForClub]
+    [user, activeClub, getMembershipForClub]
   );
 
   return (
