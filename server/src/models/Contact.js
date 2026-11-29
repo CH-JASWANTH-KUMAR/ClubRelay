@@ -62,6 +62,22 @@ const contactSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    // Continuity Intelligence ownership metadata
+    ownerUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    backupUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    linkedPositionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ClubPosition',
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -69,5 +85,7 @@ const contactSchema = new mongoose.Schema(
 );
 
 contactSchema.index({ clubId: 1, contactType: 1 });
+contactSchema.index({ clubId: 1, ownerUserId: 1 });
+contactSchema.index({ clubId: 1, linkedPositionId: 1 });
 
 export const Contact = mongoose.model('Contact', contactSchema);

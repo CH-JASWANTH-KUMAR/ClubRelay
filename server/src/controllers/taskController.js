@@ -1,6 +1,15 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { EventTask, Event, ClubMembership, Membership, User, Notification } from '../models/index.js';
+import {
+  EventTask,
+  Event,
+  ClubMembership,
+  Membership,
+  ClubPosition,
+  ClubDepartment,
+  User,
+  Notification,
+} from '../models/index.js';
 import { resolveClubAccess } from '../services/rbacService.js';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
 
@@ -14,6 +23,8 @@ const createTaskSchema = z
     status: z.enum(TASK_STATUS_VALUES).optional(),
     dueDate: z.string().optional(),
     assigneeId: z.string().nullable().optional(),
+    positionId: z.string().nullable().optional(),
+    departmentId: z.string().nullable().optional(),
     prerequisiteTaskIds: z.array(z.string()).optional(),
   })
   .strict();
@@ -26,9 +37,55 @@ const updateTaskSchema = z
     dueDate: z.string().nullable().optional(),
     status: z.enum(TASK_STATUS_VALUES).optional(),
     assigneeId: z.string().nullable().optional(),
+    positionId: z.string().nullable().optional(),
+    departmentId: z.string().nullable().optional(),
     prerequisiteTaskIds: z.array(z.string()).optional(),
   })
   .strict();
+
+async function validateTaskScopeRefs(clubId, { positionId, departmentId }) {
+  let verifiedPos = null;
+  if (positionId !== undefined && positionId !== null) {
+    if (!mongoose.Types.ObjectId.isValid(positionId)) {
+      return { valid: false, code: 'INVALID_TASK_POSITION', message: 'Position ID must be a valid identifier.' };
+    }
+    verifiedPos = await ClubPosition.findOne({ _id: positionId, clubId, isActive: true })
+      .select('_id departmentId')
+      .lean();
+    if (!verifiedPos) {
+      return {
+        valid: false,
+        code: 'INVALID_TASK_POSITION',
+        message: 'Task position must belong to this organization.',
+      };
+    }
+  }
+
+  if (departmentId !== undefined && departmentId !== null) {
+    if (!mongoose.Types.ObjectId.isValid(departmentId)) {
+      return { valid: false, code: 'INVALID_TASK_DEPARTMENT', message: 'Department ID must be a valid identifier.' };
+    }
+    const verifiedDept = await ClubDepartment.findOne({ _id: departmentId, clubId, isActive: true })
+      .select('_id')
+      .lean();
+    if (!verifiedDept) {
+      return {
+        valid: false,
+        code: 'INVALID_TASK_DEPARTMENT',
+        message: 'Task department must belong to this organization.',
+      };
+    }
+    if (verifiedPos?.departmentId && verifiedPos.departmentId.toString() !== departmentId.toString()) {
+      return {
+        valid: false,
+        code: 'TASK_POSITION_DEPARTMENT_MISMATCH',
+        message: 'Selected task position belongs to a different department.',
+      };
+    }
+  }
+
+  return { valid: true };
+}
 
 async function validateTaskAssignee(clubId, assigneeId) {
   if (!assigneeId) return { valid: true, assigneeId: null };
@@ -154,6 +211,8 @@ export async function listTasks(req, res, next) {
     const [tasks, total] = await Promise.all([
       EventTask.find(filter)
         .populate('assigneeId', 'fullName email avatarUrl')
+        .populate('positionId', 'name isActive')
+        .populate('departmentId', 'name color')
         .populate('prerequisiteTaskIds', 'title status')
         .sort({ dueDate: 1, priority: -1, _id: -1 })
         .skip(skip)
@@ -221,6 +280,17 @@ export async function createTask(req, res, next) {
       });
     }
 
+    const scopeCheck = await validateTaskScopeRefs(event.clubId, {
+      positionId: data.positionId,
+      departmentId: data.departmentId,
+    });
+    if (!scopeCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        error: { code: scopeCheck.code, message: scopeCheck.message },
+      });
+    }
+
     const clubCampusId = access.club?.campusId || null;
 
     const task = await EventTask.create({
@@ -233,6 +303,8 @@ export async function createTask(req, res, next) {
       status: data.status || 'TODO',
       dueDate: data.dueDate ? new Date(data.dueDate) : null,
       assigneeId: assigneeCheck.assigneeId,
+      positionId: data.positionId || null,
+      departmentId: data.departmentId || null,
       prerequisiteTaskIds: prereqCheck.ids,
     });
 
@@ -247,7 +319,10 @@ export async function createTask(req, res, next) {
       });
     }
 
-    const populated = await EventTask.findById(task._id).populate('assigneeId', 'fullName email avatarUrl');
+    const populated = await EventTask.findById(task._id)
+      .populate('assigneeId', 'fullName email avatarUrl')
+      .populate('positionId', 'name isActive')
+      .populate('departmentId', 'name color');
 
     return res.status(201).json({
       success: true,
@@ -305,6 +380,8 @@ export async function updateTask(req, res, next) {
       data.description !== undefined ||
       data.priority !== undefined ||
       data.dueDate !== undefined ||
+      data.positionId !== undefined ||
+      data.departmentId !== undefined ||
       data.prerequisiteTaskIds !== undefined;
 
     if (isChangingNonStatusMeta && !canManageTasks) {
@@ -364,6 +441,23 @@ export async function updateTask(req, res, next) {
       task.prerequisiteTaskIds = prereqCheck.ids;
     }
 
+    if (data.positionId !== undefined || data.departmentId !== undefined) {
+      const nextPos = data.positionId !== undefined ? data.positionId : task.positionId;
+      const nextDept = data.departmentId !== undefined ? data.departmentId : task.departmentId;
+      const scopeCheck = await validateTaskScopeRefs(task.clubId, {
+        positionId: nextPos,
+        departmentId: nextDept,
+      });
+      if (!scopeCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          error: { code: scopeCheck.code, message: scopeCheck.message },
+        });
+      }
+      if (data.positionId !== undefined) task.positionId = data.positionId || null;
+      if (data.departmentId !== undefined) task.departmentId = data.departmentId || null;
+    }
+
     // Apply strictly validated updates
     if (data.title !== undefined) task.title = data.title;
     if (data.description !== undefined) task.description = data.description;
@@ -375,6 +469,8 @@ export async function updateTask(req, res, next) {
 
     const populated = await EventTask.findById(task._id)
       .populate('assigneeId', 'fullName email avatarUrl')
+      .populate('positionId', 'name isActive')
+      .populate('departmentId', 'name color')
       .populate('prerequisiteTaskIds', 'title status');
 
     return res.json({
@@ -488,6 +584,8 @@ export async function getMyWorkTasks(req, res, next) {
       EventTask.find(filter)
         .populate('eventId', 'title startDate endDate status clubId')
         .populate('clubId', 'name code avatarUrl')
+        .populate('positionId', 'name isActive')
+        .populate('departmentId', 'name color')
         .populate('prerequisiteTaskIds', 'title status')
         .sort({ dueDate: 1, priority: -1, _id: -1 })
         .skip(skip)

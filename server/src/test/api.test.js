@@ -1371,7 +1371,8 @@ describe('ClubRelay Production Engineering Hardening Test Suite', () => {
 
         const res = await request(app)
           .post(`/api/v1/clubs/${gdgClubId}/handovers/${secretaryHandover._id}/complete`)
-          .set('Cookie', campusAdminCookie);
+          .set('Cookie', campusAdminCookie)
+          .send({ allowUnresolvedTasks: true });
 
         expect(res.status).toBe(200);
         expect(res.body.success).toBe(true);

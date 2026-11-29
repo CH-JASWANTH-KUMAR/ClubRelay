@@ -4,6 +4,7 @@ import {
   createKnowledge,
   getKnowledge,
   updateKnowledge,
+  reviewKnowledge,
   deleteKnowledge,
   listKnowledgeRevisions,
   getKnowledgeRevision,
@@ -34,6 +35,11 @@ router.put(
   '/clubs/:clubId/knowledge/:id',
   requireClubPermission(['knowledge.edit'], { allowCampusAdmin: false }),
   updateKnowledge
+);
+router.post(
+  '/clubs/:clubId/knowledge/:id/review',
+  requireClubPermission(['knowledge.edit'], { allowCampusAdmin: false }),
+  reviewKnowledge
 );
 router.delete(
   '/clubs/:clubId/knowledge/:id',

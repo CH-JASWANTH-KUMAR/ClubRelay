@@ -92,7 +92,11 @@ export function EventDetail() {
     priority: 'MEDIUM',
     dueDate: '',
     assigneeId: '',
+    positionId: '',
+    departmentId: '',
   });
+  const [clubPositions, setClubPositions] = useState([]);
+  const [clubDepartments, setClubDepartments] = useState([]);
 
   const [retroForm, setRetroForm] = useState({
     actualAttendance: 0,
@@ -229,6 +233,19 @@ export function EventDetail() {
     }
   };
 
+  const handleOpenTaskModal = async () => {
+    setShowTaskModal(true);
+    if (effectiveClubId && clubPositions.length === 0) {
+      try {
+        const json = await apiClient.get(`/api/v1/clubs/${effectiveClubId}/structure`);
+        setClubPositions((json?.data?.positions || []).filter((p) => p.isActive !== false));
+        setClubDepartments((json?.data?.departments || []).filter((d) => d.isActive !== false));
+      } catch {
+        // Optional position metadata
+      }
+    }
+  };
+
   const handleAddTask = async (e) => {
     e.preventDefault();
     if (savingTask) return;
@@ -237,6 +254,8 @@ export function EventDetail() {
       const payload = {
         ...taskForm,
         assigneeId: taskForm.assigneeId || null,
+        positionId: taskForm.positionId || null,
+        departmentId: taskForm.departmentId || null,
         dueDate: taskForm.dueDate || undefined,
       };
       await apiClient.post(`/api/v1/events/${eventId}/tasks`, payload);
@@ -248,6 +267,8 @@ export function EventDetail() {
         priority: 'MEDIUM',
         dueDate: '',
         assigneeId: '',
+        positionId: '',
+        departmentId: '',
       });
       await fetchEventData();
     } catch (err) {
@@ -582,7 +603,7 @@ export function EventDetail() {
               subtitle="Delegate committee tasks, manage priorities, and track readiness"
               action={
                 canCreateTasks && (
-                  <Button size="sm" onClick={() => setShowTaskModal(true)}>
+                  <Button size="sm" onClick={handleOpenTaskModal}>
                     <Plus className="w-3.5 h-3.5" /> Add Task
                   </Button>
                 )
@@ -629,6 +650,11 @@ export function EventDetail() {
                       </div>
 
                       <div className="flex items-center gap-2 flex-shrink-0">
+                        {task.positionId?.name && (
+                          <Badge variant="planning" size="sm">
+                            {task.positionId.name}
+                          </Badge>
+                        )}
                         <Badge
                           variant={
                             task.priority === 'URGENT'
@@ -947,6 +973,28 @@ export function EventDetail() {
               onChange={(e) => setTaskForm({ ...taskForm, dueDate: e.target.value })}
             />
           </div>
+          {(clubPositions.length > 0 || clubDepartments.length > 0) && (
+            <div className="grid grid-cols-2 gap-3">
+              <Select
+                label="Responsible Position"
+                value={taskForm.positionId}
+                onChange={(e) => setTaskForm({ ...taskForm, positionId: e.target.value })}
+                options={[
+                  { label: 'None (Manual handover)', value: '' },
+                  ...clubPositions.map((p) => ({ label: p.name, value: p._id })),
+                ]}
+              />
+              <Select
+                label="Department"
+                value={taskForm.departmentId}
+                onChange={(e) => setTaskForm({ ...taskForm, departmentId: e.target.value })}
+                options={[
+                  { label: 'Org-wide', value: '' },
+                  ...clubDepartments.map((d) => ({ label: d.name, value: d._id })),
+                ]}
+              />
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button type="button" variant="secondary" onClick={() => setShowTaskModal(false)}>
               Cancel

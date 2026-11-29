@@ -21,7 +21,22 @@ import {
   ShieldAlert,
   AlertTriangle,
   Eye,
+  CheckCircle2,
 } from 'lucide-react';
+
+function getKnowledgeReviewMeta(item) {
+  if (!item) return { label: 'Unverified', variant: 'default' };
+  const intervalDays = Number(item.reviewIntervalDays) || 180;
+  if (!item.lastReviewedAt) {
+    return { label: 'Needs Review', variant: 'proposed', intervalDays };
+  }
+  const reviewedMs = new Date(item.lastReviewedAt).getTime();
+  const expiresMs = reviewedMs + intervalDays * 24 * 60 * 60 * 1000;
+  if (Date.now() > expiresMs) {
+    return { label: 'Review Stale', variant: 'urgent', intervalDays };
+  }
+  return { label: 'Reviewed Current', variant: 'approved', intervalDays };
+}
 
 export function KnowledgeBase() {
   const { clubId } = useParams();
@@ -50,17 +65,26 @@ export function KnowledgeBase() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [reviewingId, setReviewingId] = useState(null);
+  const [clubPositions, setClubPositions] = useState([]);
+  const [clubDepartments, setClubDepartments] = useState([]);
 
   const [createForm, setCreateForm] = useState({
     title: '',
     category: 'SOP',
     content: '',
     tags: '',
+    ownerPositionId: '',
+    departmentId: '',
+    reviewIntervalDays: 180,
   });
 
   const [editForm, setEditForm] = useState({
     content: '',
     changeSummary: '',
+    ownerPositionId: '',
+    departmentId: '',
+    reviewIntervalDays: 180,
   });
 
   const canCreateKnowledge =
@@ -189,11 +213,43 @@ export function KnowledgeBase() {
     setSubmittedSearch(searchQuery.trim());
   };
 
+  const loadStructureLookups = useCallback(async () => {
+    if (!clubId) return;
+    try {
+      const json = await apiClient.get(`/api/v1/clubs/${clubId}/structure`);
+      setClubPositions((json?.data?.positions || []).filter((p) => p.isActive !== false));
+      setClubDepartments((json?.data?.departments || []).filter((d) => d.isActive !== false));
+    } catch {
+      // Optional owner lookups
+    }
+  }, [clubId]);
+
+  const handleMarkReviewed = async (item) => {
+    if (!item?._id || reviewingId) return;
+    try {
+      setReviewingId(item._id);
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/knowledge/${item._id}/review`);
+      const updated = json?.data?.item;
+      if (updated) {
+        setSelectedItem(updated);
+        setItems((prev) => prev.map((entry) => (entry._id === updated._id ? updated : entry)));
+      }
+      addToast('SOP / playbook review timestamp recorded.', 'success');
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Failed to mark record as reviewed'), 'error');
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
   const handleCreateKnowledge = async (e) => {
     e.preventDefault();
     try {
       const json = await apiClient.post(`/api/v1/clubs/${clubId}/knowledge`, {
         ...createForm,
+        ownerPositionId: createForm.ownerPositionId || null,
+        departmentId: createForm.departmentId || null,
+        reviewIntervalDays: Number(createForm.reviewIntervalDays) || 180,
         tags: createForm.tags
           .split(',')
           .map((t) => t.trim())
@@ -202,7 +258,15 @@ export function KnowledgeBase() {
 
       addToast(`Preserved "${json.data.item.title}" into Organization Memory`, 'success');
       setShowCreateModal(false);
-      setCreateForm({ title: '', category: 'SOP', content: '', tags: '' });
+      setCreateForm({
+        title: '',
+        category: 'SOP',
+        content: '',
+        tags: '',
+        ownerPositionId: '',
+        departmentId: '',
+        reviewIntervalDays: 180,
+      });
       setPage(1);
       await fetchKnowledge();
     } catch (err) {
@@ -216,6 +280,9 @@ export function KnowledgeBase() {
     try {
       const json = await apiClient.put(`/api/v1/clubs/${clubId}/knowledge/${selectedItem._id}`, {
         ...editForm,
+        ownerPositionId: editForm.ownerPositionId || null,
+        departmentId: editForm.departmentId || null,
+        reviewIntervalDays: Number(editForm.reviewIntervalDays) || 180,
         expectedVersion: selectedItem.version,
       });
 
@@ -235,7 +302,13 @@ export function KnowledgeBase() {
         subtitle="Persistent operational records, standard operating procedures, and reusable playbooks"
         actions={
           canCreateKnowledge && (
-            <Button size="sm" onClick={() => setShowCreateModal(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                loadStructureLookups();
+                setShowCreateModal(true);
+              }}
+            >
               <Plus className="w-4 h-4" /> Add SOP or Playbook
             </Button>
           )
@@ -318,9 +391,16 @@ export function KnowledgeBase() {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <Badge variant="default" size="sm">
-                        {item.category.replace('_', ' ')}
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="default" size="sm">
+                          {item.category.replace('_', ' ')}
+                        </Badge>
+                        {['SOP', 'EVENT_PLAYBOOK', 'PROCESS'].includes(item.category) && (
+                          <Badge variant={getKnowledgeReviewMeta(item).variant} size="sm">
+                            {getKnowledgeReviewMeta(item).label}
+                          </Badge>
+                        )}
+                      </div>
                       <span className="text-[10px] text-charcoal-400">v{item.version}</span>
                     </div>
 
@@ -351,9 +431,12 @@ export function KnowledgeBase() {
                   <div>
                     <div className="flex items-start justify-between pb-4 border-b border-border mb-4 gap-3">
                       <div>
-                        <div className="flex items-center gap-2 mb-1">
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
                           <Badge variant="approved" size="sm">
                             {selectedItem.category.replace('_', ' ')}
+                          </Badge>
+                          <Badge variant={getKnowledgeReviewMeta(selectedItem).variant} size="sm">
+                            {getKnowledgeReviewMeta(selectedItem).label}
                           </Badge>
                           <span className="text-xs text-charcoal-500">
                             Version {selectedItem.version}
@@ -363,10 +446,35 @@ export function KnowledgeBase() {
                         <p className="text-[11px] text-charcoal-500 mt-0.5">
                           Last edited by {selectedItem.authorId?.fullName || 'Member'} on{' '}
                           {new Date(selectedItem.updatedAt).toLocaleDateString()}
+                          {selectedItem.ownerPositionId?.name &&
+                            ` · Owner Position: ${selectedItem.ownerPositionId.name}`}
+                          {selectedItem.departmentId?.name &&
+                            ` · Dept: ${selectedItem.departmentId.name}`}
+                        </p>
+                        <p className="text-[11px] text-charcoal-500 mt-0.5">
+                          Review cadence: every {selectedItem.reviewIntervalDays || 180} days
+                          {selectedItem.lastReviewedAt
+                            ? ` · Last reviewed ${new Date(selectedItem.lastReviewedAt).toLocaleDateString()}${
+                                selectedItem.lastReviewedById?.fullName
+                                  ? ` by ${selectedItem.lastReviewedById.fullName}`
+                                  : ''
+                              }`
+                            : ' · Not formally reviewed yet'}
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2 flex-shrink-0">
+                      <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
+                        {canEditKnowledge && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={reviewingId === selectedItem._id}
+                            onClick={() => handleMarkReviewed(selectedItem)}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {reviewingId === selectedItem._id ? 'Saving…' : 'Mark as Reviewed'}
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="outline"
@@ -379,9 +487,19 @@ export function KnowledgeBase() {
                           <Button
                             size="sm"
                             onClick={() => {
+                              loadStructureLookups();
                               setEditForm({
                                 content: selectedItem.content,
                                 changeSummary: '',
+                                ownerPositionId:
+                                  selectedItem.ownerPositionId?._id ||
+                                  selectedItem.ownerPositionId ||
+                                  '',
+                                departmentId:
+                                  selectedItem.departmentId?._id ||
+                                  selectedItem.departmentId ||
+                                  '',
+                                reviewIntervalDays: selectedItem.reviewIntervalDays || 180,
                               });
                               setShowEditModal(true);
                             }}
@@ -468,6 +586,37 @@ export function KnowledgeBase() {
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Select
+              label="Owner Position"
+              value={createForm.ownerPositionId}
+              onChange={(e) => setCreateForm({ ...createForm, ownerPositionId: e.target.value })}
+              options={[
+                { label: 'No position assigned', value: '' },
+                ...clubPositions.map((p) => ({ label: p.name, value: p._id })),
+              ]}
+            />
+            <Select
+              label="Department"
+              value={createForm.departmentId}
+              onChange={(e) => setCreateForm({ ...createForm, departmentId: e.target.value })}
+              options={[
+                { label: 'Org-wide', value: '' },
+                ...clubDepartments.map((d) => ({ label: d.name, value: d._id })),
+              ]}
+            />
+            <Input
+              label="Review Cadence (Days)"
+              type="number"
+              min="7"
+              max="730"
+              value={createForm.reviewIntervalDays}
+              onChange={(e) =>
+                setCreateForm({ ...createForm, reviewIntervalDays: Number(e.target.value) || 180 })
+              }
+            />
+          </div>
+
           <Textarea
             label="Document Content (Markdown supported)"
             value={createForm.content}
@@ -501,6 +650,37 @@ export function KnowledgeBase() {
             placeholder="e.g. Updated custodial deposit amount from $100 to $150"
             required
           />
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Select
+              label="Owner Position"
+              value={editForm.ownerPositionId}
+              onChange={(e) => setEditForm({ ...editForm, ownerPositionId: e.target.value })}
+              options={[
+                { label: 'No position assigned', value: '' },
+                ...clubPositions.map((p) => ({ label: p.name, value: p._id })),
+              ]}
+            />
+            <Select
+              label="Department"
+              value={editForm.departmentId}
+              onChange={(e) => setEditForm({ ...editForm, departmentId: e.target.value })}
+              options={[
+                { label: 'Org-wide', value: '' },
+                ...clubDepartments.map((d) => ({ label: d.name, value: d._id })),
+              ]}
+            />
+            <Input
+              label="Review Cadence (Days)"
+              type="number"
+              min="7"
+              max="730"
+              value={editForm.reviewIntervalDays}
+              onChange={(e) =>
+                setEditForm({ ...editForm, reviewIntervalDays: Number(e.target.value) || 180 })
+              }
+            />
+          </div>
 
           <Textarea
             label="Content"

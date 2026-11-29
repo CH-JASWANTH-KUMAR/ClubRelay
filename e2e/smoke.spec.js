@@ -539,3 +539,296 @@ test.describe('ClubRelay Package 2 Smoke Suite', () => {
     expect(requests.some((r) => r.pathname.endsWith('/att-e2e-1/download'))).toBe(true);
   });
 });
+
+test.describe('ClubRelay Package 6 Continuity E2E Journey', () => {
+  test('renders readiness dashboard & alerts, reassigns orphaned contact owner, compiles outgoing dossier, and inspects rollover plan', async ({ page }) => {
+    let contactOwned = false;
+    let draftSaved = false;
+
+    await installApiMocks(page, {
+      handle: async (route, { method, pathname }) => {
+        if (pathname === '/api/v1/auth/me' && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                user: {
+                  ...MOCK_USER,
+                  memberships: [
+                    {
+                      ...MOCK_USER.memberships[0],
+                      capabilities: [
+                        ...MOCK_USER.memberships[0].capabilities,
+                        'contacts.view',
+                        'contacts.edit',
+                        'knowledge.view',
+                        'knowledge.edit',
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                club: {
+                  ...MOCK_CLUB,
+                  activeTermId: { _id: 'term-fall', name: 'Fall 2026' },
+                },
+                leadership: [],
+                positions: [{ _id: 'pos-e2e-1', name: 'Safety Steward', isCritical: true }],
+                metrics: { memberCount: 6, positionsCount: 2, eventCount: 1, handoverProgress: 50 },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/continuity/readiness` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                score: 82,
+                status: 'NEEDS_ATTENTION',
+                academicTerm: { id: 'term-fall', name: 'Fall 2026' },
+                dataCoverage: 100,
+                components: {
+                  positionCoverage: { weight: 25, score: 100, numerator: 2, denominator: 2, applicable: true },
+                  handoverCompleteness: { weight: 25, score: 68, numerator: 7, denominator: 10, applicable: true },
+                  sopReviewCoverage: { weight: 20, score: 80, numerator: 4, denominator: 5, applicable: true },
+                  contactOwnership: { weight: 15, score: 100, numerator: 3, denominator: 3, applicable: true },
+                  taskClosure: { weight: 15, score: 60, numerator: 3, denominator: 5, applicable: true },
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/continuity/alerts` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                summary: {
+                  total: 1,
+                  vacantCriticalCount: 1,
+                  busFactorCount: 0,
+                  orphanedContactsCount: 1,
+                },
+                alerts: [
+                  {
+                    id: 'alert-e2e-1',
+                    category: 'VACANT_CRITICAL_ROLE',
+                    severity: 'HIGH',
+                    title: 'Vacant critical position: Treasury Signatory',
+                    description: 'Critical position lacks an active holder in Fall 2026.',
+                  },
+                ],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/contacts` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                continuitySummary: { orphanedCount: contactOwned ? 0 : 1, noBackupCount: contactOwned ? 0 : 1 },
+                contacts: [
+                  {
+                    _id: 'contact-e2e-1',
+                    contactType: 'VENDOR',
+                    organizationName: 'Battery Supply Labs',
+                    ownerUserId: contactOwned ? { _id: 'user-1', fullName: 'Ada Lovelace' } : null,
+                    backupUserId: contactOwned ? { _id: 'user-2', fullName: 'Grace Hopper' } : null,
+                    continuityRisk: contactOwned
+                      ? { isOrphaned: false, missingBackup: false }
+                      : { isOrphaned: true, missingBackup: true },
+                  },
+                ],
+                pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/contacts/contact-e2e-1` && method === 'PUT') {
+          contactOwned = true;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: { contact: { _id: 'contact-e2e-1' } } }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/members` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                members: [
+                  { _id: 'm1', status: 'ACTIVE', userId: { _id: 'user-1', fullName: 'Ada Lovelace', email: 'ada@pcu.edu' } },
+                  { _id: 'm2', status: 'ACTIVE', userId: { _id: 'user-2', fullName: 'Grace Hopper', email: 'grace@pcu.edu' } },
+                ],
+                positions: [{ _id: 'pos-e2e-1', name: 'Safety Steward' }],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/structure` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                positions: [{ _id: 'pos-e2e-1', name: 'Safety Steward', isActive: true, isCritical: true }],
+                departments: [],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/handovers` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                handovers: draftSaved
+                  ? [{ _id: 'ho-e2e-1', roleHandover: 'CUSTOM_POSITION', status: 'ACKNOWLEDGED', completionPercentage: 100 }]
+                  : [],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/handovers/ho-e2e-1` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                handover: {
+                  _id: 'ho-e2e-1',
+                  roleHandover: 'CUSTOM_POSITION',
+                  positionId: { _id: 'pos-e2e-1', name: 'Safety Steward' },
+                  status: 'ACKNOWLEDGED',
+                  completionPercentage: 100,
+                  outgoingLeaderId: { _id: 'user-1', fullName: 'Ada Lovelace' },
+                  incomingLeaderId: { _id: 'user-2', fullName: 'Grace Hopper' },
+                  fromTermId: { _id: 'term-fall', name: 'Fall 2026' },
+                  toTermId: { _id: 'term-spring', name: 'Spring 2027' },
+                  sections: {},
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/continuity/dossier/preview` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                dossier: {
+                  summary: {
+                    eventsCount: 1,
+                    decisionsCount: 1,
+                    tasksOpen: 1,
+                    contactsCount: 1,
+                    knowledgeCount: 1,
+                    attachmentsCount: 1,
+                  },
+                  missingInformation: ['Confirm storage lock codes in vault.'],
+                  suggestedSections: {
+                    roleResponsibilities: { content: 'Lead lab safety inspections.', completed: true },
+                  },
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/continuity/dossier` && method === 'POST') {
+          draftSaved = true;
+          await route.fulfill({
+            status: 201,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: { handover: { _id: 'ho-e2e-1' } } }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/handovers/ho-e2e-1/rollover-plan` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                plan: {
+                  handoverId: 'ho-e2e-1',
+                  autoReassign: [{ taskId: 't-e2e-1', title: 'Inspect Safety Goggles', targetAssignee: { fullName: 'Grace Hopper' } }],
+                  manualRequired: [],
+                  summary: { autoReassignCount: 1, manualRequiredCount: 0 },
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    // 1. Dashboard readiness score & continuity alert
+    await page.goto('/clubs/club-1');
+    await expect(page.getByText('Continuity Readiness Score')).toBeVisible();
+    await expect(page.getByText('82', { exact: true })).toBeVisible();
+    await expect(page.getByText('Vacant critical position: Treasury Signatory')).toBeVisible();
+
+    // 2. Directory orphaned filter + assign owner
+    await page.goto('/clubs/club-1/directory');
+    await expect(page.getByText('Battery Supply Labs')).toBeVisible();
+    await page.getByRole('button', { name: /^Owner$/i }).click();
+    await page.getByLabel('Primary Owner').selectOption('user-1');
+    await page.getByLabel('Backup Owner').selectOption('user-2');
+    await page.getByRole('button', { name: /Save Ownership/i }).click();
+    await expect(page.getByText('Covered')).toBeVisible();
+
+    // 3. HandoverCenter dossier preview -> save draft -> inspect rollover plan
+    await page.goto('/clubs/club-1/handover');
+    await page.getByRole('button', { name: /Generate Outgoing Dossier/i }).click();
+    await page.getByLabel('Incoming Successor').selectOption('user-2');
+    await page.getByRole('button', { name: /Preview Dossier/i }).click();
+    await expect(page.getByText('Confirm storage lock codes in vault.')).toBeVisible();
+    await page.getByRole('button', { name: /Save as Handover Draft/i }).click();
+    await expect(page.getByRole('button', { name: /Task Rollover/i })).toBeVisible();
+    await page.getByRole('button', { name: /Task Rollover/i }).click();
+    await expect(page.getByText('1 Auto-Transfer')).toBeVisible();
+  });
+});

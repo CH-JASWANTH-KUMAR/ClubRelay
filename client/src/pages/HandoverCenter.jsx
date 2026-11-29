@@ -30,6 +30,8 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
+  Sparkles,
+  RefreshCw,
 } from 'lucide-react';
 
 const SECTIONS = [
@@ -62,6 +64,27 @@ export function HandoverCenter() {
   const [terms, setTerms] = useState([]);
   const [clubMembers, setClubMembers] = useState([]);
   const [positions, setPositions] = useState([]);
+
+  // Continuity intelligence state
+  const [showTrackerPanel, setShowTrackerPanel] = useState(false);
+  const [trackerLoading, setTrackerLoading] = useState(false);
+  const [positionCompleteness, setPositionCompleteness] = useState(null);
+  const [showDossierModal, setShowDossierModal] = useState(false);
+  const [dossierLoading, setDossierLoading] = useState(false);
+  const [savingDossier, setSavingDossier] = useState(false);
+  const [dossierPreview, setDossierPreview] = useState(null);
+  const [dossierForm, setDossierForm] = useState({
+    academicTermId: '',
+    toTermId: '',
+    positionId: '',
+    outgoingUserId: '',
+    incomingUserId: '',
+    roleHandover: 'CUSTOM_POSITION',
+  });
+  const [dossierSectionsDraft, setDossierSectionsDraft] = useState({});
+  const [rolloverPlan, setRolloverPlan] = useState(null);
+  const [rolloverLoading, setRolloverLoading] = useState(false);
+  const [rolloverDecisions, setRolloverDecisions] = useState({});
 
   // Modals & action loading states
   const [showInitiateModal, setShowInitiateModal] = useState(false);
@@ -112,6 +135,12 @@ export function HandoverCenter() {
         fromTermId: prev.fromTermId || current?._id || '',
         toTermId: prev.toTermId || future?._id || '',
       }));
+      setDossierForm((prev) => ({
+        ...prev,
+        academicTermId: prev.academicTermId || current?._id || '',
+        toTermId: prev.toTermId || future?._id || '',
+        outgoingUserId: prev.outgoingUserId || user?._id || '',
+      }));
     } catch {
       // Optional term metadata fallback handled gracefully in UI
     }
@@ -159,6 +188,49 @@ export function HandoverCenter() {
       }
     },
     [clubId, user?.campusRole, activeSectionKey, addToast]
+  );
+
+  const fetchPositionCompleteness = useCallback(async () => {
+    if (!clubId) return;
+    try {
+      setTrackerLoading(true);
+      const json = await apiClient.get(`/api/v1/clubs/${clubId}/continuity/positions?limit=25`);
+      setPositionCompleteness(json?.data || null);
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Failed to load position completeness'), 'error');
+    } finally {
+      setTrackerLoading(false);
+    }
+  }, [clubId, addToast]);
+
+  const fetchRolloverPlan = useCallback(
+    async (handoverId) => {
+      if (!clubId || !handoverId) return;
+      try {
+        setRolloverLoading(true);
+        const json = await apiClient.get(
+          `/api/v1/clubs/${clubId}/handovers/${handoverId}/rollover-plan`
+        );
+        const plan = json?.data?.plan || null;
+        setRolloverPlan(plan);
+        if (plan?.manualRequired) {
+          setRolloverDecisions((prev) => {
+            const next = { ...prev };
+            for (const t of plan.manualRequired) {
+              if (!next[t.taskId]) {
+                next[t.taskId] = { taskId: t.taskId, action: 'KEEP_OPEN', targetUserId: '' };
+              }
+            }
+            return next;
+          });
+        }
+      } catch {
+        setRolloverPlan(null);
+      } finally {
+        setRolloverLoading(false);
+      }
+    },
+    [clubId]
   );
 
   const fetchHandovers = useCallback(async () => {
@@ -246,19 +318,104 @@ export function HandoverCenter() {
     }
   };
 
+  const handleOpenDossierModal = async (overrides = {}) => {
+    setShowDossierModal(true);
+    setDossierPreview(null);
+    fetchClubMembers(dossierForm.academicTermId || initiateForm.fromTermId);
+    setDossierForm((prev) => ({
+      ...prev,
+      outgoingUserId: prev.outgoingUserId || user?._id || '',
+      ...overrides,
+    }));
+  };
+
+  const handlePreviewDossier = async () => {
+    if (!clubId) return;
+    try {
+      setDossierLoading(true);
+      const params = new URLSearchParams();
+      if (dossierForm.academicTermId) params.set('academicTermId', dossierForm.academicTermId);
+      if (dossierForm.positionId) params.set('positionId', dossierForm.positionId);
+      if (dossierForm.outgoingUserId) params.set('outgoingUserId', dossierForm.outgoingUserId);
+      if (dossierForm.incomingUserId) params.set('incomingUserId', dossierForm.incomingUserId);
+
+      const json = await apiClient.get(
+        `/api/v1/clubs/${clubId}/continuity/dossier/preview?${params.toString()}`
+      );
+      const preview = json?.data?.dossier || null;
+      setDossierPreview(preview);
+      setDossierSectionsDraft(preview?.suggestedSections || {});
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Failed to generate dossier preview'), 'error');
+    } finally {
+      setDossierLoading(false);
+    }
+  };
+
+  const handleSaveDossierDraft = async (e) => {
+    e.preventDefault();
+    if (!dossierForm.incomingUserId || savingDossier) return;
+    try {
+      setSavingDossier(true);
+      const payload = {
+        outgoingUserId: dossierForm.outgoingUserId || user?._id,
+        incomingUserId: dossierForm.incomingUserId,
+        academicTermId: dossierForm.academicTermId || undefined,
+        toTermId: dossierForm.toTermId || dossierForm.academicTermId || undefined,
+        positionId: dossierForm.positionId || null,
+        roleHandover: dossierForm.positionId ? 'CUSTOM_POSITION' : dossierForm.roleHandover,
+        sectionsOverrides: dossierSectionsDraft,
+      };
+      const json = await apiClient.post(`/api/v1/clubs/${clubId}/continuity/dossier`, payload);
+      addToast(json?.message || 'Handover draft saved from dossier!', 'success');
+      setShowDossierModal(false);
+      await fetchHandovers();
+      await fetchPositionCompleteness();
+      if (json?.data?.handover?._id) {
+        await fetchHandoverDetail(json.data.handover._id);
+      }
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Failed to save dossier draft'), 'error');
+    } finally {
+      setSavingDossier(false);
+    }
+  };
+
+  const handleOpenCompleteModal = () => {
+    setCompleteError('');
+    setShowCompleteConfirmModal(true);
+  };
+
   const handleCompleteTransition = async () => {
     if (!activeHandover?._id || completingTransition) return;
     try {
       setCompletingTransition(true);
       setCompleteError('');
+      const decisionArray = Object.values(rolloverDecisions || {})
+        .filter((d) => d && d.taskId && d.action)
+        .map((d) => ({
+          taskId: d.taskId,
+          action: d.action,
+          ...(d.action === 'REASSIGN_MANUAL' && d.targetUserId ? { targetUserId: d.targetUserId } : {}),
+        }));
+
       const json = await apiClient.post(
-        `/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/complete`
+        `/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/complete`,
+        decisionArray.length > 0 ? { rolloverDecisions: decisionArray } : {}
       );
 
       addToast(json?.message || 'Leadership handover completed successfully', 'success');
       setShowCompleteConfirmModal(false);
       await fetchHandoverDetail(activeHandover._id);
+      await fetchPositionCompleteness();
     } catch (err) {
+      if (err?.code === 'UNRESOLVED_ROLLOVER_TASKS' && Array.isArray(err?.details?.unresolvedTasks)) {
+        fetchClubMembers(activeHandover?.toTermId?._id || activeHandover?.fromTermId?._id);
+        setRolloverPlan((prev) => ({
+          ...(prev || { handoverId: activeHandover?._id, autoReassign: [] }),
+          manualRequired: err.details.unresolvedTasks,
+        }));
+      }
       const msg = getApiErrorMessage(err, 'Failed to complete transition');
       setCompleteError(msg);
       addToast(msg, 'error');
@@ -373,12 +530,28 @@ export function HandoverCenter() {
           )
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {activeHandover && (
               <Button size="sm" variant="outline" onClick={() => setShowPrintModal(true)}>
                 <Printer className="w-3.5 h-3.5" /> Printable Package (PDF)
               </Button>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const nextOpen = !showTrackerPanel;
+                setShowTrackerPanel(nextOpen);
+                if (nextOpen && !positionCompleteness) {
+                  fetchPositionCompleteness();
+                }
+              }}
+            >
+              Position Tracker
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => handleOpenDossierModal()}>
+              <Sparkles className="w-3.5 h-3.5" /> Generate Outgoing Dossier
+            </Button>
             <Button size="sm" onClick={() => setShowInitiateModal(true)}>
               <ArrowRightLeft className="w-3.5 h-3.5" /> Initiate Transition
             </Button>
@@ -405,6 +578,137 @@ export function HandoverCenter() {
           “Important Documents” section to transfer Bitwarden or 1Password shared vault ownership.
         </span>
       </div>
+
+      {/* Package Switcher when multiple handovers exist */}
+      {handovers.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-charcoal-500 font-medium">Packages ({handovers.length}):</span>
+          {handovers.map((h) => (
+            <button
+              key={h._id}
+              type="button"
+              onClick={() => fetchHandoverDetail(h._id)}
+              className={`px-2.5 py-1 rounded border transition-colors ${
+                activeHandover?._id === h._id
+                  ? 'border-forest-700 bg-forest-50 text-forest-900 font-semibold'
+                  : 'border-border bg-surface text-charcoal-700 hover:bg-subtle'
+              }`}
+            >
+              {h.positionTitle || h.roleHandover} ({h.status})
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Position Handover Completeness Tracker */}
+      {showTrackerPanel && (
+        <Card className="handover-card bg-surface border-border">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-charcoal-900">
+                Position Handover Completeness Tracker
+              </h3>
+              <p className="text-[11px] text-charcoal-500">
+                Substantive quality across active club positions ({positionCompleteness?.summary?.averageCompleteness ?? 0}% average completeness)
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant="default" size="sm">
+                {positionCompleteness?.summary?.completePositions ?? 0}/{positionCompleteness?.summary?.totalPositions ?? 0} Substantive Complete
+              </Badge>
+              <Button size="sm" variant="outline" onClick={fetchPositionCompleteness}>
+                Refresh
+              </Button>
+            </div>
+          </div>
+
+          {trackerLoading ? (
+            <div className="py-6 text-center text-xs text-charcoal-500">
+              Calculating position handover completeness…
+            </div>
+          ) : !positionCompleteness?.positions?.length ? (
+            <div className="py-6 text-center text-xs text-charcoal-500">
+              No active club positions configured yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {positionCompleteness.positions.map((pos) => {
+                const currentNames = (pos.currentHolders || []).map((h) => h.fullName).filter(Boolean).join(', ');
+                const hStatus = pos.handover?.status || 'NOT_STARTED';
+                const isSuperficial = hStatus === 'COMPLETED' && (pos.completenessPercentage || 0) < 50;
+                const matchedHandoverId = pos.handover?._id || null;
+                return (
+              <div
+                key={pos.positionId}
+                className="p-3 rounded-lg border border-border bg-subtle/30 space-y-2 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-charcoal-900 truncate">{pos.positionName}</span>
+                      {pos.isCritical && (
+                        <Badge variant="urgent" size="sm">Critical</Badge>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-charcoal-500 block truncate">
+                      {currentNames || 'Vacant'} →{' '}
+                      {pos.incomingAssignee?.fullName || 'Unassigned successor'}
+                    </span>
+                  </div>
+                  <Badge
+                    variant={
+                      isSuperficial
+                        ? 'urgent'
+                        : pos.completenessPercentage >= 80
+                        ? 'approved'
+                        : hStatus === 'NOT_STARTED'
+                        ? 'proposed'
+                        : 'planning'
+                    }
+                    size="sm"
+                  >
+                    {pos.completenessPercentage}%
+                  </Badge>
+                </div>
+
+                <Progress value={pos.completenessPercentage || 0} />
+
+                <div className="flex items-center justify-between text-[11px] text-charcoal-600">
+                  <span>
+                    {isSuperficial
+                      ? 'Marked COMPLETED with empty/shallow notes'
+                      : hStatus.replace('_', ' ')}
+                  </span>
+                  {matchedHandoverId ? (
+                    <button
+                      type="button"
+                      onClick={() => fetchHandoverDetail(matchedHandoverId)}
+                      className="text-forest-700 hover:underline font-semibold"
+                    >
+                      Open
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenDossierModal({
+                          positionId: pos.positionId,
+                          outgoingUserId: pos.currentHolders?.[0]?.userId || user?._id || '',
+                          incomingUserId: pos.incomingAssignee?.userId || '',
+                        })
+                      }
+                      className="text-forest-700 hover:underline font-semibold"
+                    >
+                      Generate Dossier
+                    </button>
+                  )}
+                </div>
+              </div>
+              );})}
+            </div>
+          )}
+        </Card>
+      )}
 
       {loading ? (
         <Card className="text-center py-12 text-xs text-charcoal-500 font-medium">
@@ -494,11 +798,15 @@ export function HandoverCenter() {
                     </Button>
                     <Button
                       size="sm"
+                      variant="outline"
+                      onClick={() => fetchRolloverPlan(activeHandover._id)}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Task Rollover
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="primary"
-                      onClick={() => {
-                        setCompleteError('');
-                        setShowCompleteConfirmModal(true);
-                      }}
+                      onClick={handleOpenCompleteModal}
                       disabled={activeHandover.completionPercentage < 100}
                     >
                       Complete Handover
@@ -521,6 +829,30 @@ export function HandoverCenter() {
               </div>
               <Progress value={activeHandover.completionPercentage || 0} />
             </div>
+
+            {rolloverPlan && rolloverPlan.handoverId === activeHandover._id && (
+              <div className="mt-4 pt-3 border-t border-border text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-charcoal-800">Open-Task Rollover Readiness</span>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <Badge variant="approved" size="sm">
+                      {rolloverPlan.summary?.autoReassignCount || 0} Auto-Transfer
+                    </Badge>
+                    <Badge
+                      variant={(rolloverPlan.summary?.manualRequiredCount || 0) > 0 ? 'urgent' : 'default'}
+                      size="sm"
+                    >
+                      {rolloverPlan.summary?.manualRequiredCount || 0} Needs Executive Decision
+                    </Badge>
+                  </div>
+                </div>
+                {(rolloverPlan.manualRequired?.length || 0) > 0 && (
+                  <p className="text-[11px] text-amberGold-800 bg-amberGold-50 border border-amberGold-200 rounded p-2">
+                    Ambiguous open tasks without a mapped position successor will prompt for your explicit choice when completing this handover.
+                  </p>
+                )}
+              </div>
+            )}
           </Card>
 
           {/* 2-Column Handover Workspace: Left = Section Navigator; Right = Section Editor */}
@@ -699,7 +1031,24 @@ export function HandoverCenter() {
                 ...positions.map((pos) => ({ label: pos.name, value: pos._id })),
               ]}
             />
-          ) : null}
+          ) : (
+            <div className="flex items-center justify-between p-2.5 rounded border border-border bg-subtle/20">
+              <span className="text-[11px] text-charcoal-600">
+                Open tasks linked to the outgoing position transfer automatically upon confirmation.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  fetchClubMembers(activeHandover?.toTermId?._id || activeHandover?.fromTermId?._id);
+                  if (activeHandover?._id) fetchRolloverPlan(activeHandover._id);
+                }}
+              >
+                Check Open Tasks
+              </Button>
+            </div>
+          )}
 
           {!initiateForm.positionId && (
             <Select
@@ -873,6 +1222,7 @@ export function HandoverCenter() {
         isOpen={showCompleteConfirmModal}
         onClose={() => !completingTransition && setShowCompleteConfirmModal(false)}
         title="Finalize Leadership Transition"
+        maxWidth="max-w-2xl"
       >
         <div className="space-y-4 text-xs text-charcoal-700">
           <p className="leading-relaxed">
@@ -881,6 +1231,117 @@ export function HandoverCenter() {
             <strong>{activeHandover?.incomingLeaderId?.fullName || 'the incoming officer'}</strong> and
             locks this transition dossier.
           </p>
+
+          {rolloverLoading ? (
+            <p className="text-[11px] text-charcoal-500">Checking open tasks for rollover…</p>
+          ) : rolloverPlan ? (
+            <div className="space-y-3 p-3 rounded border border-border bg-subtle/30">
+              <div className="flex items-center justify-between font-semibold text-charcoal-900">
+                <span>Open-Task Rollover Plan</span>
+                <span>
+                  {rolloverPlan.autoReassign?.length || 0} auto-transfer ·{' '}
+                  {rolloverPlan.manualRequired?.length || 0} unresolved
+                </span>
+              </div>
+
+              {(rolloverPlan.autoReassign?.length || 0) > 0 && (
+                <div className="text-[11px] text-forest-800 bg-forest-50 border border-forest-200 rounded p-2">
+                  <strong>Auto-reassign on completion:</strong>{' '}
+                  {rolloverPlan.autoReassign.map((t) => `"${t.title}" → ${t.targetAssignee?.fullName}`).join(', ')}
+                </div>
+              )}
+
+              {(rolloverPlan.manualRequired?.length || 0) > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold text-coral-700">
+                    Resolve Ambiguous Open Tasks Before Transfer:
+                  </div>
+                  {rolloverPlan.manualRequired.map((task) => {
+                    const currentDecision = rolloverDecisions[task.taskId] || {
+                      taskId: task.taskId,
+                      action: 'KEEP_OPEN',
+                      targetUserId: '',
+                    };
+                    return (
+                      <div
+                        key={task.taskId}
+                        className="p-2.5 rounded border border-border bg-surface space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-charcoal-900">{task.title}</span>
+                          <Badge variant="default" size="sm">{task.status}</Badge>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <Select
+                            label="Action"
+                            value={currentDecision.action}
+                            onChange={(e) =>
+                              setRolloverDecisions((prev) => ({
+                                ...prev,
+                                [task.taskId]: {
+                                  ...currentDecision,
+                                  taskId: task.taskId,
+                                  action: e.target.value,
+                                },
+                              }))
+                            }
+                            options={[
+                              { label: 'Keep Open on Current Assignee', value: 'KEEP_OPEN' },
+                              { label: 'Unassign Task', value: 'UNASSIGN' },
+                              { label: 'Reassign Manually to Active Member', value: 'REASSIGN_MANUAL' },
+                            ]}
+                          />
+                          {currentDecision.action === 'REASSIGN_MANUAL' && (
+                            <Select
+                              label="Target Member"
+                              value={currentDecision.targetUserId}
+                              onChange={(e) =>
+                                setRolloverDecisions((prev) => ({
+                                  ...prev,
+                                  [task.taskId]: {
+                                    ...currentDecision,
+                                    taskId: task.taskId,
+                                    targetUserId: e.target.value,
+                                  },
+                                }))
+                              }
+                              options={[
+                                { label: 'Select member…', value: '' },
+                                ...clubMembers
+                                  .filter((m) => m.status === 'ACTIVE')
+                                  .map((m) => ({
+                                    label: m.userId?.fullName || m.userId?.email || 'Member',
+                                    value: m.userId?._id || m.userId,
+                                  })),
+                              ]}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between p-2.5 rounded border border-border bg-subtle/20">
+              <span className="text-[11px] text-charcoal-600">
+                Open tasks linked to the outgoing position transfer automatically upon confirmation.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  fetchClubMembers(activeHandover?.toTermId?._id || activeHandover?.fromTermId?._id);
+                  if (activeHandover?._id) fetchRolloverPlan(activeHandover._id);
+                }}
+              >
+                Check Open Tasks
+              </Button>
+            </div>
+          )}
+
           {completeError && (
             <p role="alert" className="text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
               {completeError}
@@ -904,6 +1365,175 @@ export function HandoverCenter() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Auto-Generated Outgoing Term Dossier Modal */}
+      <Modal
+        isOpen={showDossierModal}
+        onClose={() => !savingDossier && setShowDossierModal(false)}
+        title="Generate Outgoing Academic-Term Dossier"
+        maxWidth="max-w-3xl"
+      >
+        <form onSubmit={handleSaveDossierDraft} className="space-y-4 text-xs max-h-[75vh] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Academic Term Covered"
+              value={dossierForm.academicTermId}
+              onChange={(e) => setDossierForm((p) => ({ ...p, academicTermId: e.target.value }))}
+              options={terms.map((t) => ({
+                label: `${t.name}${t.isCurrent ? ' (Current)' : ''}`,
+                value: t._id,
+              }))}
+            />
+            <Select
+              label="Target Transition Term"
+              value={dossierForm.toTermId}
+              onChange={(e) => setDossierForm((p) => ({ ...p, toTermId: e.target.value }))}
+              options={terms.map((t) => ({
+                label: `${t.name}${t.isCurrent ? ' (Current)' : ''}`,
+                value: t._id,
+              }))}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Select
+              label="Position Scope (Optional)"
+              value={dossierForm.positionId}
+              onChange={(e) => setDossierForm((p) => ({ ...p, positionId: e.target.value }))}
+              options={[
+                { label: 'All Officer Activity', value: '' },
+                ...positions.map((pos) => ({ label: pos.name, value: pos._id })),
+              ]}
+            />
+            <Select
+              label="Outgoing Officer"
+              value={dossierForm.outgoingUserId}
+              onChange={(e) => setDossierForm((p) => ({ ...p, outgoingUserId: e.target.value }))}
+              options={[
+                { label: user?.fullName || 'Current User', value: user?._id || '' },
+                ...clubMembers
+                  .filter((m) => (m.userId?._id || m.userId) !== user?._id)
+                  .map((m) => ({
+                    label: m.userId?.fullName || m.userId?.email || 'Member',
+                    value: m.userId?._id || m.userId,
+                  })),
+              ]}
+            />
+            <Select
+              label="Incoming Successor"
+              value={dossierForm.incomingUserId}
+              onChange={(e) => setDossierForm((p) => ({ ...p, incomingUserId: e.target.value }))}
+              options={[
+                { label: 'Select active member…', value: '' },
+                ...clubMembers
+                  .filter(
+                    (m) =>
+                      m.status === 'ACTIVE' &&
+                      (m.userId?._id || m.userId) !== (dossierForm.outgoingUserId || user?._id)
+                  )
+                  .map((m) => ({
+                    label: m.userId?.fullName || m.userId?.email || 'Member',
+                    value: m.userId?._id || m.userId,
+                  })),
+              ]}
+              required
+            />
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-[11px] text-charcoal-500">
+              Read-only compilation of club events, decisions, open tasks, contacts, playbooks, and authorized files.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={dossierLoading}
+              onClick={handlePreviewDossier}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {dossierLoading ? 'Compiling…' : 'Preview Dossier'}
+            </Button>
+          </div>
+
+          {dossierPreview && (
+            <div className="space-y-3 pt-2 border-t border-border">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                <div className="p-2 rounded border border-border bg-subtle/40">
+                  <span className="text-[10px] text-charcoal-500 block">Events</span>
+                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.eventsCount ?? 0}</strong>
+                </div>
+                <div className="p-2 rounded border border-border bg-subtle/40">
+                  <span className="text-[10px] text-charcoal-500 block">Decisions</span>
+                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.decisionsCount ?? 0}</strong>
+                </div>
+                <div className="p-2 rounded border border-border bg-subtle/40">
+                  <span className="text-[10px] text-charcoal-500 block">Open Tasks</span>
+                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.tasksOpen ?? 0}</strong>
+                </div>
+                <div className="p-2 rounded border border-border bg-subtle/40">
+                  <span className="text-[10px] text-charcoal-500 block">Contacts</span>
+                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.contactsCount ?? 0}</strong>
+                </div>
+                <div className="p-2 rounded border border-border bg-subtle/40">
+                  <span className="text-[10px] text-charcoal-500 block">Playbooks</span>
+                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.knowledgeCount ?? 0}</strong>
+                </div>
+                <div className="p-2 rounded border border-border bg-subtle/40">
+                  <span className="text-[10px] text-charcoal-500 block">Files</span>
+                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.attachmentsCount ?? 0}</strong>
+                </div>
+              </div>
+
+              {(dossierPreview.missingInformation?.length || 0) > 0 && (
+                <div className="p-2.5 rounded border border-amberGold-200 bg-amberGold-50 text-[11px] text-amberGold-900 space-y-1">
+                  {dossierPreview.missingInformation.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                {SECTIONS.map((sec) => {
+                  const secObj = dossierSectionsDraft?.[sec.key] || {};
+                  return (
+                    <Textarea
+                      key={sec.key}
+                      label={sec.title}
+                      rows={2}
+                      value={secObj.content || ''}
+                      onChange={(e) =>
+                        setDossierSectionsDraft((prev) => ({
+                          ...prev,
+                          [sec.key]: {
+                            ...(prev?.[sec.key] || {}),
+                            content: e.target.value,
+                            completed: Boolean(e.target.value.trim()),
+                          },
+                        }))
+                      }
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={savingDossier}
+              onClick={() => setShowDossierModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!dossierPreview || !dossierForm.incomingUserId || savingDossier}>
+              {savingDossier ? 'Saving Draft…' : 'Save as Handover Draft'}
+            </Button>
+          </div>
+        </form>
       </Modal>
 
       {pagination && pagination.totalPages > 1 && (

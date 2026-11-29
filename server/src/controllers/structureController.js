@@ -43,6 +43,7 @@ const positionSchema = z
     departmentId: z.string().nullable().optional(),
     parentPositionId: z.string().nullable().optional(),
     isLeadership: z.boolean().optional(),
+    isCritical: z.boolean().optional(),
     maxHolders: z.number().int().min(1).nullable().optional(),
     permissions: z.array(z.string()).default([]),
     sortOrder: z.number().int().optional(),
@@ -300,6 +301,7 @@ export async function createPosition(req, res, next) {
       description: data.description || '',
       parentPositionId: data.parentPositionId || null,
       isLeadership: Boolean(data.isLeadership),
+      isCritical: Boolean(data.isCritical),
       maxHolders: data.maxHolders ?? null,
       permissions: normalizedPerms,
       sortOrder: data.sortOrder ?? 0,
@@ -401,6 +403,7 @@ export async function updatePosition(req, res, next) {
       if (data.departmentId !== undefined) pos.departmentId = data.departmentId;
       if (data.parentPositionId !== undefined) pos.parentPositionId = data.parentPositionId;
       if (data.isLeadership !== undefined) pos.isLeadership = data.isLeadership;
+      if (data.isCritical !== undefined) pos.isCritical = Boolean(data.isCritical);
       if (data.maxHolders !== undefined) pos.maxHolders = data.maxHolders;
       if (data.permissions !== undefined) {
         const normalizedPerms = normalizePermissions(data.permissions);

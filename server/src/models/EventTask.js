@@ -25,6 +25,16 @@ const eventTaskSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    positionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ClubPosition',
+      default: null,
+    },
+    departmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ClubDepartment',
+      default: null,
+    },
     title: {
       type: String,
       required: true,
@@ -57,6 +67,42 @@ const eventTaskSchema = new mongoose.Schema(
         ref: 'EventTask',
       },
     ],
+    rolloverMetadata: {
+      lastRolloverHandoverId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Handover',
+        default: null,
+      },
+      rolledOverAt: {
+        type: Date,
+        default: null,
+      },
+      rolledOverFromUserId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
+      },
+      rolledOverToUserId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
+      },
+      positionId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'ClubPosition',
+        default: null,
+      },
+    },
+    assignmentHistory: [
+      {
+        previousAssigneeId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        newAssigneeId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        changedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        handoverId: { type: mongoose.Schema.Types.ObjectId, ref: 'Handover', default: null },
+        reason: { type: String, default: '' },
+        changedAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   {
     timestamps: true,
@@ -65,5 +111,7 @@ const eventTaskSchema = new mongoose.Schema(
 
 eventTaskSchema.index({ eventId: 1, status: 1 });
 eventTaskSchema.index({ clubId: 1, assigneeId: 1, status: 1 });
+eventTaskSchema.index({ clubId: 1, positionId: 1, status: 1 });
+eventTaskSchema.index({ clubId: 1, departmentId: 1, status: 1 });
 
 export const EventTask = mongoose.model('EventTask', eventTaskSchema);

@@ -12,6 +12,7 @@ import {
   Notification,
 } from '../models/index.js';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination.js';
+import { applyTransactionalTaskRollover } from '../services/continuityService.js';
 
 export const HANDOVER_ROLE_MAP = {
   PRESIDENT: {
@@ -106,6 +107,23 @@ const updateSectionSchema = z
 const acknowledgeHandoverSchema = z
   .object({
     reviewNotes: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+
+const completeHandoverSchema = z
+  .object({
+    rolloverDecisions: z
+      .array(
+        z
+          .object({
+            taskId: z.string().min(1),
+            action: z.enum(['REASSIGN_MANUAL', 'UNASSIGN', 'KEEP_OPEN']),
+            targetUserId: z.string().optional(),
+          })
+          .strict()
+      )
+      .optional(),
+    allowUnresolvedTasks: z.boolean().optional(),
   })
   .strict();
 
@@ -775,6 +793,7 @@ export async function acknowledgeHandover(req, res, next) {
 
 export async function completeHandover(req, res, next) {
   try {
+    const completionOptions = completeHandoverSchema.parse(req.body || {});
     const clubCampusId = req.club?.campusId || null;
 
     const handover = await Handover.findOne({
@@ -989,6 +1008,15 @@ export async function completeHandover(req, res, next) {
           await updatedHandover.save({ session });
         }
 
+        const rolloverSummary = await applyTransactionalTaskRollover({
+          club: req.club,
+          handover: updatedHandover,
+          actorUserId: req.user._id,
+          decisions: completionOptions.rolloverDecisions || [],
+          allowUnresolvedTasks: Boolean(completionOptions.allowUnresolvedTasks),
+          session,
+        });
+
         await AuditLog.create(
           [
             {
@@ -1005,6 +1033,10 @@ export async function completeHandover(req, res, next) {
                 incomingLeaderId: handover.incomingLeaderId,
                 fromTermId: handover.fromTermId,
                 toTermId: handover.toTermId,
+                rolloverSummary: {
+                  autoReassignedCount: rolloverSummary.autoReassignedCount,
+                  manualHandledCount: rolloverSummary.manualDecisions?.length || 0,
+                },
               },
             },
           ],
@@ -1017,7 +1049,7 @@ export async function completeHandover(req, res, next) {
         return res.json({
           success: true,
           message: `${handover.positionTitle || 'Position'} continuity handover completed.`,
-          data: { handover: updatedHandover },
+          data: { handover: updatedHandover, rolloverSummary },
         });
       }
 
@@ -1133,6 +1165,15 @@ export async function completeHandover(req, res, next) {
         });
       }
 
+      const rolloverSummary = await applyTransactionalTaskRollover({
+        club: req.club,
+        handover: updatedHandover,
+        actorUserId: req.user._id,
+        decisions: completionOptions.rolloverDecisions || [],
+        allowUnresolvedTasks: Boolean(completionOptions.allowUnresolvedTasks),
+        session,
+      });
+
       // Record audit log within transaction
       await AuditLog.create(
         [
@@ -1153,6 +1194,10 @@ export async function completeHandover(req, res, next) {
               outgoingTitle: roleConfig.outgoingTitle,
               fromTermId: handover.fromTermId,
               toTermId: handover.toTermId,
+              rolloverSummary: {
+                autoReassignedCount: rolloverSummary.autoReassignedCount,
+                manualHandledCount: rolloverSummary.manualDecisions?.length || 0,
+              },
             },
           },
         ],
@@ -1164,12 +1209,23 @@ export async function completeHandover(req, res, next) {
 
       return res.json({
         success: true,
-        data: { handover: updatedHandover },
+        data: { handover: updatedHandover, rolloverSummary },
         message: 'Handover completed! Executive roles have successfully transferred.',
       });
     } catch (transactionErr) {
       await session.abortTransaction();
       await session.endSession();
+
+      if (transactionErr.statusCode && transactionErr.code) {
+        return res.status(transactionErr.statusCode).json({
+          success: false,
+          error: {
+            code: transactionErr.code,
+            message: transactionErr.message,
+            ...(transactionErr.details ? { details: transactionErr.details } : {}),
+          },
+        });
+      }
 
       // Check for concurrent write conflict from a competing completion request
       const isConflict =

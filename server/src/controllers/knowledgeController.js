@@ -1,6 +1,12 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { KnowledgeItem, KnowledgeRevision, AuditLog } from '../models/index.js';
+import {
+  KnowledgeItem,
+  KnowledgeRevision,
+  ClubPosition,
+  ClubDepartment,
+  AuditLog,
+} from '../models/index.js';
 import { resolveClubActiveTerm } from '../services/rbacService.js';
 import { withSerializableTransaction } from '../services/membershipService.js';
 import { markParentAttachmentsDeletePending } from '../services/attachmentCleanupService.js';
@@ -20,6 +26,9 @@ const createKnowledgeSchema = z
     ]),
     content: z.string().min(10),
     tags: z.array(z.string().trim()).optional(),
+    reviewIntervalDays: z.coerce.number().int().min(7).max(730).optional(),
+    ownerPositionId: z.string().nullable().optional(),
+    departmentId: z.string().nullable().optional(),
   })
   .strict();
 
@@ -41,8 +50,19 @@ const updateKnowledgeSchema = z
     tags: z.array(z.string().trim()).optional(),
     changeSummary: z.string().trim().min(3),
     expectedVersion: z.coerce.number().int().min(1).optional(),
+    reviewIntervalDays: z.coerce.number().int().min(7).max(730).optional(),
+    ownerPositionId: z.string().nullable().optional(),
+    departmentId: z.string().nullable().optional(),
   })
   .strict();
+
+const reviewKnowledgeSchema = z
+  .object({
+    reviewIntervalDays: z.coerce.number().int().min(7).max(730).optional(),
+    notes: z.string().trim().max(500).optional(),
+  })
+  .strict()
+  .optional();
 
 function escapeRegExp(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -53,6 +73,30 @@ function normalizeTags(tags) {
   return tags.map((t) => String(t).trim()).filter(Boolean);
 }
 
+async function validateKnowledgeOwnership(clubId, { ownerPositionId, departmentId }) {
+  if (ownerPositionId !== undefined && ownerPositionId !== null) {
+    if (!mongoose.Types.ObjectId.isValid(ownerPositionId)) {
+      return { valid: false, code: 'INVALID_POSITION', message: 'Owner position ID must be valid.' };
+    }
+    const pos = await ClubPosition.findOne({ _id: ownerPositionId, clubId, isActive: true }).select('_id').lean();
+    if (!pos) {
+      return { valid: false, code: 'INVALID_POSITION', message: 'Owner position does not belong to this club.' };
+    }
+  }
+
+  if (departmentId !== undefined && departmentId !== null) {
+    if (!mongoose.Types.ObjectId.isValid(departmentId)) {
+      return { valid: false, code: 'INVALID_DEPARTMENT', message: 'Department ID must be valid.' };
+    }
+    const dept = await ClubDepartment.findOne({ _id: departmentId, clubId, isActive: true }).select('_id').lean();
+    if (!dept) {
+      return { valid: false, code: 'INVALID_DEPARTMENT', message: 'Department does not belong to this club.' };
+    }
+  }
+
+  return { valid: true };
+}
+
 function sanitizeKnowledgeItemDto(doc, unmigratedEmbeddedCount = 0) {
   const obj = typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
   const revisionCount = Math.max(
@@ -60,12 +104,23 @@ function sanitizeKnowledgeItemDto(doc, unmigratedEmbeddedCount = 0) {
     unmigratedEmbeddedCount,
     Number(obj.version || 1) > 0 ? Number(obj.revisionCount || 1) : 1
   );
-  // Never expose unbounded legacy embedded revisionHistory blobs over the wire
   delete obj.revisionHistory;
+
+  const intervalDays = Number(obj.reviewIntervalDays || 180);
+  let reviewStatus = 'NEVER_REVIEWED';
+  let reviewExpiresAt = null;
+  if (obj.lastReviewedAt) {
+    const reviewedMs = new Date(obj.lastReviewedAt).getTime();
+    reviewExpiresAt = new Date(reviewedMs + intervalDays * 24 * 60 * 60 * 1000).toISOString();
+    reviewStatus = Date.now() - reviewedMs <= intervalDays * 24 * 60 * 60 * 1000 ? 'VALID' : 'OVERDUE';
+  }
+
   return {
     ...obj,
     revisionCount,
     hasUnmigratedRevisions: unmigratedEmbeddedCount > 0,
+    reviewStatus,
+    reviewExpiresAt,
   };
 }
 
@@ -91,6 +146,9 @@ export async function listKnowledge(req, res, next) {
         .select('-revisionHistory')
         .populate('authorId', 'fullName email avatarUrl')
         .populate('academicTermId', 'name')
+        .populate('lastReviewedById', 'fullName')
+        .populate('ownerPositionId', 'name isActive isCritical')
+        .populate('departmentId', 'name color')
         .sort({ updatedAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
@@ -117,6 +175,17 @@ export async function createKnowledge(req, res, next) {
     const data = createKnowledgeSchema.parse(req.body);
     const club = req.club;
     const clubCampusId = club.campusId || null;
+
+    const ownerCheck = await validateKnowledgeOwnership(club._id, {
+      ownerPositionId: data.ownerPositionId,
+      departmentId: data.departmentId,
+    });
+    if (!ownerCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        error: { code: ownerCheck.code, message: ownerCheck.message },
+      });
+    }
 
     const currentTerm = await resolveClubActiveTerm(club);
     if (!currentTerm) {
@@ -146,6 +215,9 @@ export async function createKnowledge(req, res, next) {
             version: 1,
             revisionCount: 1,
             revisionHistory: [],
+            ...(data.reviewIntervalDays !== undefined ? { reviewIntervalDays: data.reviewIntervalDays } : {}),
+            ...(data.ownerPositionId !== undefined ? { ownerPositionId: data.ownerPositionId } : {}),
+            ...(data.departmentId !== undefined ? { departmentId: data.departmentId } : {}),
           },
         ],
         { session }
@@ -211,7 +283,10 @@ export async function getKnowledge(req, res, next) {
       clubId: req.club._id,
     })
       .populate('authorId', 'fullName email avatarUrl department')
-      .populate('academicTermId', 'name');
+      .populate('academicTermId', 'name')
+      .populate('lastReviewedById', 'fullName')
+      .populate('ownerPositionId', 'name isActive isCritical')
+      .populate('departmentId', 'name color');
 
     if (!item || item.isArchived) {
       return res.status(404).json({
@@ -248,6 +323,17 @@ export async function updateKnowledge(req, res, next) {
 
     const data = updateKnowledgeSchema.parse(req.body);
 
+    const ownerCheck = await validateKnowledgeOwnership(req.club._id, {
+      ownerPositionId: data.ownerPositionId,
+      departmentId: data.departmentId,
+    });
+    if (!ownerCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        error: { code: ownerCheck.code, message: ownerCheck.message },
+      });
+    }
+
     const existing = await KnowledgeItem.findOne({
       _id: req.params.id,
       clubId: req.club._id,
@@ -276,13 +362,21 @@ export async function updateKnowledge(req, res, next) {
     const nextTags = data.tags !== undefined ? normalizeTags(data.tags) : existing.tags || [];
     const tagsChanged = JSON.stringify(nextTags) !== JSON.stringify(existing.tags || []);
 
-    const isGenuineChange =
+    const metadataUpdated =
+      (data.ownerPositionId !== undefined &&
+        String(data.ownerPositionId || '') !== String(existing.ownerPositionId || '')) ||
+      (data.departmentId !== undefined &&
+        String(data.departmentId || '') !== String(existing.departmentId || '')) ||
+      (data.reviewIntervalDays !== undefined &&
+        data.reviewIntervalDays !== existing.reviewIntervalDays);
+
+    const isGenuineContentChange =
       data.content !== existing.content ||
       nextTitle !== existing.title ||
       nextCategory !== existing.category ||
       tagsChanged;
 
-    if (!isGenuineChange) {
+    if (!isGenuineContentChange && !metadataUpdated) {
       const normalizedTotal = await KnowledgeRevision.countDocuments({
         knowledgeItemId: existing._id,
         clubId: req.club._id,
@@ -293,6 +387,30 @@ export async function updateKnowledge(req, res, next) {
         success: true,
         data: { item: dto, unchanged: true },
         message: 'No content changes detected; document version remains unchanged.',
+      });
+    }
+
+    if (!isGenuineContentChange && metadataUpdated) {
+      const updatedMeta = await KnowledgeItem.findOneAndUpdate(
+        { _id: existing._id, clubId: req.club._id },
+        {
+          $set: {
+            ...(data.ownerPositionId !== undefined ? { ownerPositionId: data.ownerPositionId } : {}),
+            ...(data.departmentId !== undefined ? { departmentId: data.departmentId } : {}),
+            ...(data.reviewIntervalDays !== undefined ? { reviewIntervalDays: data.reviewIntervalDays } : {}),
+          },
+        },
+        { new: true }
+      )
+        .populate('authorId', 'fullName email avatarUrl')
+        .populate('lastReviewedById', 'fullName')
+        .populate('ownerPositionId', 'name isActive isCritical')
+        .populate('departmentId', 'name color');
+
+      return res.json({
+        success: true,
+        data: { item: sanitizeKnowledgeItemDto(updatedMeta) },
+        message: 'Knowledge continuity ownership metadata updated.',
       });
     }
 
@@ -319,14 +437,11 @@ export async function updateKnowledge(req, res, next) {
         throw err;
       }
 
-      // Check existing KnowledgeRevision count so unmigrated docs still get accurate revisionCount
       const priorNormCount = await KnowledgeRevision.countDocuments(
         { knowledgeItemId: lockedItem._id, clubId: req.club._id },
         { session }
       );
 
-      // Persist historical snapshot atomically into normalized KnowledgeRevision collection
-      // If a snapshot at lockedItem.version already exists (e.g. initial v1 creation), store transition snapshot at next version boundary cleanly
       const conflictAtCurrentVer = await KnowledgeRevision.exists({
         knowledgeItemId: lockedItem._id,
         version: lockedItem.version,
@@ -373,10 +488,17 @@ export async function updateKnowledge(req, res, next) {
             tags: nextTags,
             version: nextVersion,
             revisionCount: totalRevs,
+            ...(data.ownerPositionId !== undefined ? { ownerPositionId: data.ownerPositionId } : {}),
+            ...(data.departmentId !== undefined ? { departmentId: data.departmentId } : {}),
+            ...(data.reviewIntervalDays !== undefined ? { reviewIntervalDays: data.reviewIntervalDays } : {}),
           },
         },
         { new: true, session }
-      ).populate('authorId', 'fullName email avatarUrl');
+      )
+        .populate('authorId', 'fullName email avatarUrl')
+        .populate('lastReviewedById', 'fullName')
+        .populate('ownerPositionId', 'name isActive isCritical')
+        .populate('departmentId', 'name color');
 
       if (!updated) {
         const err = new Error('Concurrent edit conflict detected. Reload and retry.');
@@ -424,6 +546,65 @@ export async function updateKnowledge(req, res, next) {
         error: { code: err.code || 'KNOWLEDGE_UPDATE_ERROR', message: err.message },
       });
     }
+    next(err);
+  }
+}
+
+export async function reviewKnowledge(req, res, next) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Knowledge item not found.' },
+      });
+    }
+
+    const body = reviewKnowledgeSchema.parse(req.body || {});
+    const now = new Date();
+
+    const updated = await KnowledgeItem.findOneAndUpdate(
+      { _id: req.params.id, clubId: req.club._id, isArchived: { $ne: true } },
+      {
+        $set: {
+          lastReviewedAt: now,
+          lastReviewedById: req.user._id,
+          ...(body?.reviewIntervalDays !== undefined ? { reviewIntervalDays: body.reviewIntervalDays } : {}),
+        },
+      },
+      { new: true }
+    )
+      .populate('authorId', 'fullName email avatarUrl')
+      .populate('lastReviewedById', 'fullName')
+      .populate('ownerPositionId', 'name isActive isCritical')
+      .populate('departmentId', 'name color');
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Knowledge item not found.' },
+      });
+    }
+
+    await AuditLog.create({
+      campusId: req.club.campusId || null,
+      clubId: req.club._id,
+      actorId: req.user._id,
+      action: 'KNOWLEDGE_REVIEWED',
+      targetType: 'KnowledgeItem',
+      targetId: updated._id,
+      metadata: {
+        reviewedAt: now.toISOString(),
+        reviewIntervalDays: updated.reviewIntervalDays,
+        notes: body?.notes || '',
+      },
+    });
+
+    return res.json({
+      success: true,
+      message: 'Document formally verified as current.',
+      data: { item: sanitizeKnowledgeItemDto(updated) },
+    });
+  } catch (err) {
     next(err);
   }
 }
@@ -477,7 +658,6 @@ export async function listKnowledgeRevisions(req, res, next) {
       });
     }
 
-    // Legacy pre-migration compatibility: merge normalized revisions with embedded ones not yet migrated
     const normRevs = await KnowledgeRevision.find(filter)
       .select('-previousContent')
       .populate('changedById', 'fullName email avatarUrl')

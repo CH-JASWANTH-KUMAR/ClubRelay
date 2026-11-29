@@ -51,6 +51,7 @@ export function StructureBuilder() {
     departmentId: '',
     parentPositionId: '',
     isLeadership: false,
+    isCritical: false,
     maxHolders: '',
     permissions: ['club.view_overview', 'events.view'],
   });
@@ -94,6 +95,7 @@ export function StructureBuilder() {
       departmentId: parentNode?.departmentId || '',
       parentPositionId: parentNode?._id || '',
       isLeadership: false,
+      isCritical: false,
       maxHolders: '',
       permissions: ['club.view_overview', 'events.view'],
     });
@@ -109,6 +111,7 @@ export function StructureBuilder() {
       departmentId: pos.departmentId || '',
       parentPositionId: pos.parentPositionId || '',
       isLeadership: Boolean(pos.isLeadership),
+      isCritical: Boolean(pos.isCritical),
       maxHolders: pos.maxHolders ? String(pos.maxHolders) : '',
       permissions: pos.permissions || [],
     });
@@ -130,6 +133,7 @@ export function StructureBuilder() {
         departmentId: posForm.departmentId || null,
         parentPositionId: posForm.parentPositionId || null,
         isLeadership: Boolean(posForm.isLeadership),
+        isCritical: Boolean(posForm.isCritical),
         maxHolders: posForm.maxHolders ? Number(posForm.maxHolders) : null,
         permissions: posForm.permissions,
       };
@@ -328,6 +332,7 @@ export function StructureBuilder() {
                               <div className="flex items-center gap-2">
                                 <span className="font-heading font-bold text-ink">{pos.name}</span>
                                 {pos.isLeadership && <Badge variant="planning" size="sm">Lead</Badge>}
+                                {pos.isCritical && <Badge variant="urgent" size="sm">Critical</Badge>}
                               </div>
                               {pos.description && (
                                 <p className="text-xs text-mutedSlate line-clamp-1 mt-0.5">{pos.description}</p>
@@ -517,15 +522,26 @@ export function StructureBuilder() {
             placeholder="Summarize scope and responsibilities for future handover clarity..."
           />
 
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
-            <input
-              type="checkbox"
-              checked={posForm.isLeadership}
-              onChange={(e) => setPosForm((p) => ({ ...p, isLeadership: e.target.checked }))}
-              className="rounded border-border text-brand-600"
-            />
-            <span>Feature in Overview Leadership Directory</span>
-          </label>
+          <div className="flex flex-wrap gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={posForm.isLeadership}
+                onChange={(e) => setPosForm((p) => ({ ...p, isLeadership: e.target.checked }))}
+                className="rounded border-border text-brand-600"
+              />
+              <span>Feature in Overview Leadership Directory</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={posForm.isCritical}
+                onChange={(e) => setPosForm((p) => ({ ...p, isCritical: e.target.checked }))}
+                className="rounded border-border text-coral-600"
+              />
+              <span>Critical Continuity Role (alerts if vacant or expiring without successor)</span>
+            </label>
+          </div>
 
           <PermissionMatrixEditor
             modules={structure.permissionsCatalogue || []}

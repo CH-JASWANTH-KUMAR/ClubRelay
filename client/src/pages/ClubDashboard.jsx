@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { apiClient } from '../lib/apiClient';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -14,7 +15,18 @@ import {
   BookOpen,
   ArrowRight,
   Tag,
+  ShieldAlert,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
+
+const COMPONENT_LABELS = {
+  positionCoverage: 'Position Coverage',
+  handoverCompleteness: 'Handover Completeness',
+  sopReviewCoverage: 'SOP Review Coverage',
+  contactOwnership: 'Contact Ownership',
+  taskClosure: 'Task Closure',
+};
 
 export function ClubDashboard() {
   const { clubId } = useParams();
@@ -23,6 +35,9 @@ export function ClubDashboard() {
   const [clubData, setClubData] = useState(null);
   const [events, setEvents] = useState([]);
   const [tasks, setTasks] = useState([]);
+  const [readiness, setReadiness] = useState(null);
+  const [continuityAlerts, setContinuityAlerts] = useState([]);
+  const [alertSummary, setAlertSummary] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const containerRef = useAnimeScope(
@@ -48,18 +63,26 @@ export function ClubDashboard() {
           fetch(`/api/v1/tasks/my-work?clubId=${clubId}`),
         ]);
 
-        if (clubRes.ok) {
+        if (clubRes?.ok) {
           const json = await clubRes.json();
           setClubData(json.data);
         }
-        if (eventsRes.ok) {
+        if (eventsRes?.ok) {
           const json = await eventsRes.json();
           setEvents(json.data?.events || []);
         }
-        if (tasksRes.ok) {
+        if (tasksRes?.ok) {
           const json = await tasksRes.json();
           setTasks(json.data?.tasks || []);
         }
+
+        const [readinessJson, alertsJson] = await Promise.all([
+          apiClient.get(`/api/v1/clubs/${clubId}/continuity/readiness`).catch(() => null),
+          apiClient.get(`/api/v1/clubs/${clubId}/continuity/alerts?limit=6`).catch(() => null),
+        ]);
+        setReadiness(readinessJson?.data || null);
+        setContinuityAlerts(Array.isArray(alertsJson?.data?.alerts) ? alertsJson.data.alerts : []);
+        setAlertSummary(alertsJson?.data?.summary || null);
       } catch (err) {
         console.error(err);
       } finally {
@@ -198,6 +221,212 @@ export function ClubDashboard() {
           </div>
         </div>
       </Card>
+
+      {/* Continuity Intelligence & Transition Readiness */}
+      {readiness && (
+        <Card className="dash-widget border-border bg-surface">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border mb-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-forest-50 border border-forest-200 text-forest-700 flex items-center justify-center flex-shrink-0">
+                {readiness.status === 'READY' ? (
+                  <ShieldCheck className="w-5 h-5" />
+                ) : (
+                  <ShieldAlert className="w-5 h-5" />
+                )}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-charcoal-900">
+                    Continuity Readiness Score
+                  </h3>
+                  <Badge
+                    variant={
+                      readiness.status === 'READY'
+                        ? 'approved'
+                        : readiness.status === 'NEEDS_ATTENTION'
+                        ? 'proposed'
+                        : readiness.status === 'AT_RISK'
+                        ? 'urgent'
+                        : 'default'
+                    }
+                    size="sm"
+                  >
+                    {readiness.status === 'INSUFFICIENT_DATA'
+                      ? 'Insufficient Data'
+                      : readiness.status.replace('_', ' ')}
+                  </Badge>
+                  {readiness.academicTerm?.name && (
+                    <Badge variant="default" size="sm">
+                      Term: {readiness.academicTerm.name}
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-charcoal-500 mt-1">
+                  Deterministic readiness across governance positions, handover quality, SOP reviews, contact ownership, and open task closure.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-4 flex-shrink-0">
+              <div className="text-right">
+                <span className="font-heading text-2xl font-extrabold text-charcoal-900">
+                  {readiness.score !== null && readiness.score !== undefined
+                    ? `${readiness.score}`
+                    : '—'}
+                </span>
+                {readiness.score !== null && readiness.score !== undefined && (
+                  <span className="text-xs font-semibold text-charcoal-500"> / 100</span>
+                )}
+                <div className="text-[11px] text-charcoal-500">
+                  {readiness.dataCoverage ?? 0}% signal weight active
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => navigate(`/clubs/${clubId}/handover`)}
+              >
+                Review Transitions
+              </Button>
+            </div>
+          </div>
+
+          {/* 5 Weighted Component Breakdown */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+            {Object.entries(readiness.components || {}).map(([compKey, comp]) => (
+              <div
+                key={compKey}
+                className="p-2.5 rounded-lg border border-border bg-subtle/40 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-charcoal-800">
+                  <span className="truncate">{COMPONENT_LABELS[compKey] || compKey}</span>
+                  <span className="text-charcoal-500">{comp.weight}%</span>
+                </div>
+                {comp.applicable && comp.score !== null && comp.score !== undefined ? (
+                  <>
+                    <div className="flex items-center justify-between text-xs font-bold text-forest-800">
+                      <span>{comp.score}%</span>
+                      <span className="text-[10px] font-normal text-charcoal-500">
+                        {comp.numerator}/{comp.denominator}
+                      </span>
+                    </div>
+                    <Progress value={comp.score} />
+                  </>
+                ) : (
+                  <div className="text-[11px] text-charcoal-500 py-1">
+                    No records yet (excluded)
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Risk Counters + Alerts Feed */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+            <Link
+              to={`/clubs/${clubId}/structure`}
+              className="p-2 rounded border border-border hover:border-forest-600 transition-colors text-xs"
+            >
+              <span className="text-[11px] text-charcoal-500 block">Vacant Critical Roles</span>
+              <span className="font-bold text-charcoal-900">
+                {alertSummary?.vacantCriticalCount ?? 0}
+              </span>
+            </Link>
+            <Link
+              to={`/clubs/${clubId}/structure`}
+              className="p-2 rounded border border-border hover:border-forest-600 transition-colors text-xs"
+            >
+              <span className="text-[11px] text-charcoal-500 block">Bus-Factor / SPOF Risks</span>
+              <span className="font-bold text-charcoal-900">
+                {alertSummary?.busFactorCount ?? 0}
+              </span>
+            </Link>
+            <Link
+              to={`/clubs/${clubId}/directory`}
+              className="p-2 rounded border border-border hover:border-forest-600 transition-colors text-xs"
+            >
+              <span className="text-[11px] text-charcoal-500 block">Orphaned Contacts</span>
+              <span className="font-bold text-charcoal-900">
+                {alertSummary?.orphanedContactsCount ?? 0}
+              </span>
+            </Link>
+            <Link
+              to={`/clubs/${clubId}/knowledge`}
+              className="p-2 rounded border border-border hover:border-forest-600 transition-colors text-xs"
+            >
+              <span className="text-[11px] text-charcoal-500 block">SOPs Needing Review</span>
+              <span className="font-bold text-charcoal-900">
+                {Math.max(
+                  0,
+                  (readiness?.components?.sopReviewCoverage?.denominator || 0) -
+                    (readiness?.components?.sopReviewCoverage?.numerator || 0)
+                )}
+              </span>
+            </Link>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-charcoal-800">
+              <span>Continuity Risk & SPOF Alerts</span>
+              <span className="text-[11px] font-normal text-charcoal-500">
+                {alertSummary?.total ?? continuityAlerts.length} active alert(s)
+              </span>
+            </div>
+
+            {continuityAlerts.length === 0 ? (
+              <div className="p-3 rounded border border-border bg-subtle/30 text-xs text-charcoal-500">
+                No active continuity risks detected for this term.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {continuityAlerts.map((alert) => {
+                  const targetPath =
+                    alert.category === 'ORPHANED_CONTACT' || alert.subType === 'SINGLE_OWNER_CONTACT'
+                      ? `/clubs/${clubId}/directory`
+                      : alert.subType === 'SINGLE_AUTHOR_SOP'
+                      ? `/clubs/${clubId}/knowledge`
+                      : alert.category === 'INCOMPLETE_HANDOVER'
+                      ? `/clubs/${clubId}/handover`
+                      : `/clubs/${clubId}/structure`;
+                  const isUrgent = alert.severity === 'CRITICAL' || alert.severity === 'HIGH';
+                  return (
+                    <div
+                      key={alert.id}
+                      className="p-2.5 rounded-lg border border-border bg-subtle/30 flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <AlertTriangle
+                            className={`w-3.5 h-3.5 flex-shrink-0 ${
+                              isUrgent ? 'text-coral-600' : 'text-amberGold-600'
+                            }`}
+                          />
+                          <Badge
+                            variant={isUrgent ? 'high' : alert.severity === 'MEDIUM' ? 'medium' : 'low'}
+                            size="sm"
+                          >
+                            {alert.severity}
+                          </Badge>
+                          <span className="font-semibold text-charcoal-900 truncate">
+                            {alert.title}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-charcoal-600">{alert.description || alert.message}</p>
+                      </div>
+                      <Link
+                        to={targetPath}
+                        className="text-[11px] font-semibold text-forest-700 hover:underline whitespace-nowrap flex-shrink-0"
+                      >
+                        Resolve →
+                      </Link>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
 
       {/* Primary 3-Column Operational Flight Deck */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
