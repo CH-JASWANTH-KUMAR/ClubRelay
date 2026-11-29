@@ -18,6 +18,11 @@ import {
   EventTask,
   EventTemplate,
   EventRegistration,
+  Project,
+  ProjectMilestone,
+  ProjectTask,
+  Meeting,
+  MeetingParticipant,
   Approval,
   KnowledgeItem,
   KnowledgeRevision,
@@ -191,6 +196,31 @@ export async function cleanDemoData({
   const demoTemplates = await EventTemplate.find({ clubId: { $in: demoClubIds } });
   const demoTemplateIds = demoTemplates.map((t) => t._id);
 
+  const demoProjects = await Project.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
+  });
+  const demoProjectIds = demoProjects.map((p) => p._id);
+
+  const demoMilestones = await ProjectMilestone.find({
+    $or: [{ clubId: { $in: demoClubIds } }, { projectId: { $in: demoProjectIds } }],
+  });
+  const demoMilestoneIds = demoMilestones.map((m) => m._id);
+
+  const demoProjectTasks = await ProjectTask.find({
+    $or: [{ clubId: { $in: demoClubIds } }, { projectId: { $in: demoProjectIds } }],
+  });
+  const demoProjectTaskIds = demoProjectTasks.map((t) => t._id);
+
+  const demoMeetings = await Meeting.find({
+    $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }],
+  });
+  const demoMeetingIds = demoMeetings.map((m) => m._id);
+
+  const demoMeetingParticipants = await MeetingParticipant.find({
+    $or: [{ clubId: { $in: demoClubIds } }, { meetingId: { $in: demoMeetingIds } }],
+  });
+  const demoMeetingParticipantIds = demoMeetingParticipants.map((p) => p._id);
+
   const demoApprovals = await Approval.find({
     $or: [{ campusId: { $in: demoCampusIds } }, { clubId: { $in: demoClubIds } }, { eventId: { $in: demoEventIds } }],
   });
@@ -274,6 +304,11 @@ export async function cleanDemoData({
     { name: 'EventTasks', count: demoEventTasks.length, sample: sampleFormat(demoEventTasks) },
     { name: 'EventRegistrations', count: demoEventRegistrations.length, sample: sampleFormat(demoEventRegistrations) },
     { name: 'EventTemplates', count: demoTemplates.length, sample: sampleFormat(demoTemplates) },
+    { name: 'Projects', count: demoProjects.length, sample: sampleFormat(demoProjects) },
+    { name: 'ProjectMilestones', count: demoMilestones.length, sample: sampleFormat(demoMilestones) },
+    { name: 'ProjectTasks', count: demoProjectTasks.length, sample: sampleFormat(demoProjectTasks) },
+    { name: 'Meetings', count: demoMeetings.length, sample: sampleFormat(demoMeetings) },
+    { name: 'MeetingParticipants', count: demoMeetingParticipants.length, sample: sampleFormat(demoMeetingParticipants) },
     { name: 'Approvals', count: demoApprovals.length, sample: sampleFormat(demoApprovals) },
     { name: 'KnowledgeItems', count: demoKnowledge.length, sample: sampleFormat(demoKnowledge) },
     { name: 'KnowledgeRevisions', count: demoKnowledgeRevisions.length, sample: sampleFormat(demoKnowledgeRevisions) },
@@ -323,6 +358,11 @@ export async function cleanDemoData({
       await Contact.deleteMany({ _id: { $in: demoContactIds } }, { session });
       await KnowledgeRevision.deleteMany({ _id: { $in: demoKnowledgeRevisionIds } }, { session });
       await KnowledgeItem.deleteMany({ _id: { $in: demoKnowledgeIds } }, { session });
+      await MeetingParticipant.deleteMany({ _id: { $in: demoMeetingParticipantIds } }, { session });
+      await Meeting.deleteMany({ _id: { $in: demoMeetingIds } }, { session });
+      await ProjectTask.deleteMany({ _id: { $in: demoProjectTaskIds } }, { session });
+      await ProjectMilestone.deleteMany({ _id: { $in: demoMilestoneIds } }, { session });
+      await Project.deleteMany({ _id: { $in: demoProjectIds } }, { session });
       await Approval.deleteMany({ _id: { $in: demoApprovalIds } }, { session });
       await EventTemplate.deleteMany({ _id: { $in: demoTemplateIds } }, { session });
       await EventRegistration.deleteMany({ _id: { $in: demoEventRegistrationIds } }, { session });

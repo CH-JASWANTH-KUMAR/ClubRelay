@@ -16,6 +16,7 @@ import {
   KnowledgeRevision,
   Membership,
   Notification,
+  ProjectTask,
   User,
 } from '../models/index.js';
 import { resolveClubActiveTerm } from './rbacService.js';
@@ -335,12 +336,19 @@ async function loadClubContinuitySnapshot(club, { academicTermId = null, now = n
   ]);
 
   const termEventIds = termEvents.map((e) => e._id);
-  const termTasks =
+  const [termEventTasks, termProjectTasks] = await Promise.all([
     termEventIds.length > 0
-      ? await EventTask.find({ clubId: club._id, eventId: { $in: termEventIds } })
+      ? EventTask.find({ clubId: club._id, eventId: { $in: termEventIds } })
           .select('_id eventId title status assigneeId positionId departmentId dueDate')
           .lean()
-      : [];
+      : Promise.resolve([]),
+    targetTerm
+      ? ProjectTask.find({ clubId: club._id, academicTermId: targetTerm._id })
+          .select('_id projectId sourceMeetingId title status assigneeId positionId departmentId dueDate')
+          .lean()
+      : Promise.resolve([]),
+  ]);
+  const termTasks = [...termEventTasks, ...termProjectTasks];
 
   let nextTerm = null;
   if (targetTerm) {
@@ -1125,21 +1133,44 @@ export async function generateOutgoingDossierPreview(
   // Term-scoped tasks assigned to outgoingUser OR attached to verifiedPosition
   const termEventIdList = allTermEvents.map((e) => e._id);
   const eventTitleMap = new Map(allTermEvents.map((e) => [toIdStr(e._id), e.title]));
-  const taskFilter = {
-    clubId: club._id,
-    eventId: { $in: termEventIdList },
-    $or: [
-      { assigneeId: outgoingUser._id },
-      ...(verifiedPosition ? [{ positionId: verifiedPosition._id }] : []),
-    ],
-  };
+  const ownerScope = [
+    { assigneeId: outgoingUser._id },
+    ...(verifiedPosition ? [{ positionId: verifiedPosition._id }] : []),
+  ];
 
-  const relatedTasks = termEventIdList.length > 0
-    ? await EventTask.find(taskFilter)
-        .select('_id title status priority dueDate eventId assigneeId positionId')
-        .sort({ dueDate: 1, _id: 1 })
-        .lean()
-    : [];
+  const [relatedEventTasks, relatedProjectTasks] = await Promise.all([
+    termEventIdList.length > 0
+      ? EventTask.find({
+          clubId: club._id,
+          eventId: { $in: termEventIdList },
+          $or: ownerScope,
+        })
+          .select('_id title status priority dueDate eventId assigneeId positionId')
+          .sort({ dueDate: 1, _id: 1 })
+          .lean()
+      : Promise.resolve([]),
+    ProjectTask.find({
+      clubId: club._id,
+      academicTermId: term._id,
+      $or: ownerScope,
+    })
+      .populate('projectId', 'title')
+      .populate('sourceMeetingId', 'title')
+      .select('_id title status priority dueDate projectId sourceMeetingId assigneeId positionId')
+      .sort({ dueDate: 1, _id: 1 })
+      .lean(),
+  ]);
+
+  const relatedTasks = [
+    ...relatedEventTasks.map((t) => ({
+      ...t,
+      _scopeLabel: eventTitleMap.get(toIdStr(t.eventId)) || 'Event',
+    })),
+    ...relatedProjectTasks.map((t) => ({
+      ...t,
+      _scopeLabel: t.projectId?.title || t.sourceMeetingId?.title || 'Project / Meeting Action',
+    })),
+  ];
 
   const completedTasks = relatedTasks.filter((t) => t.status === 'DONE');
   const openTasks = relatedTasks.filter((t) => t.status !== 'DONE');
@@ -1220,7 +1251,7 @@ export async function generateOutgoingDossierPreview(
           ? `${openTasks.length} open task(s) remain active (${inProgressTasks.length} in progress, ${reviewTasks.length} awaiting review, ${blockedTasks.length} blocked).`
           : 'All term tasks assigned to this role/user are marked DONE.',
       taskList: openTasks.slice(0, 25).map((t) => ({
-        task: `[${t.status}] ${t.title} (${eventTitleMap.get(toIdStr(t.eventId)) || 'Event'})`,
+        task: `[${t.status}] ${t.title} (${t._scopeLabel || 'Task'})`,
         status: t.status,
         deadline: t.dueDate ? new Date(t.dueDate).toISOString().slice(0, 10) : 'No deadline',
       })),
@@ -1478,8 +1509,48 @@ export async function buildTaskRolloverPlan(club, handover, { session = null, no
 
   const eventIds = termEvents.map((e) => e._id);
   const eventTitleMap = new Map(termEvents.map((e) => [toIdStr(e._id), e.title]));
+  const ownerScope = [
+    { assigneeId: outgoingId },
+    ...(handoverPosId ? [{ positionId: handoverPosId }] : []),
+  ];
 
-  if (eventIds.length === 0) {
+  const [candidateEventTasks, candidateProjectTasks] = await Promise.all([
+    eventIds.length > 0
+      ? EventTask.find({
+          clubId: club._id,
+          eventId: { $in: eventIds },
+          $or: ownerScope,
+        })
+          .populate('assigneeId', 'fullName isActive')
+          .populate('positionId', 'name isActive')
+          .populate('departmentId', 'name')
+          .session(session || null)
+          .sort({ dueDate: 1, _id: 1 })
+          .lean()
+      : Promise.resolve([]),
+    fromTermId
+      ? ProjectTask.find({
+          clubId: club._id,
+          academicTermId: fromTermId,
+          $or: ownerScope,
+        })
+          .populate('assigneeId', 'fullName isActive')
+          .populate('positionId', 'name isActive')
+          .populate('departmentId', 'name')
+          .populate('projectId', 'title')
+          .populate('sourceMeetingId', 'title')
+          .session(session || null)
+          .sort({ dueDate: 1, _id: 1 })
+          .lean()
+      : Promise.resolve([]),
+  ]);
+
+  const candidateTasks = [
+    ...candidateEventTasks.map((t) => ({ ...t, taskKind: 'EVENT' })),
+    ...candidateProjectTasks.map((t) => ({ ...t, taskKind: 'PROJECT' })),
+  ];
+
+  if (candidateTasks.length === 0) {
     return {
       handoverId: handover._id,
       academicTermId: fromTermId,
@@ -1490,21 +1561,6 @@ export async function buildTaskRolloverPlan(club, handover, { session = null, no
       summary: { autoReassignCount: 0, manualRequiredCount: 0, completedExcludedCount: 0, alreadyRolledOverCount: 0 },
     };
   }
-
-  const candidateTasks = await EventTask.find({
-    clubId: club._id,
-    eventId: { $in: eventIds },
-    $or: [
-      { assigneeId: outgoingId },
-      ...(handoverPosId ? [{ positionId: handoverPosId }] : []),
-    ],
-  })
-    .populate('assigneeId', 'fullName isActive')
-    .populate('positionId', 'name isActive')
-    .populate('departmentId', 'name')
-    .session(session || null)
-    .sort({ dueDate: 1, _id: 1 })
-    .lean();
 
   const { activeIds } = await getActiveMemberUserSet(club._id, { session });
   const positionSuccessorMap = new Map();
@@ -1564,14 +1620,20 @@ export async function buildTaskRolloverPlan(club, handover, { session = null, no
   const alreadyRolledOver = [];
 
   for (const task of candidateTasks) {
+    const isProjectTask = task.taskKind === 'PROJECT';
     const item = {
       taskId: task._id,
+      taskKind: isProjectTask ? 'PROJECT' : 'EVENT',
       title: task.title,
       status: task.status,
       priority: task.priority,
       dueDate: task.dueDate || null,
-      eventId: task.eventId,
-      eventTitle: eventTitleMap.get(toIdStr(task.eventId)) || 'Event',
+      eventId: isProjectTask ? null : task.eventId,
+      projectId: isProjectTask ? task.projectId?._id || task.projectId || null : null,
+      sourceMeetingId: isProjectTask ? task.sourceMeetingId?._id || task.sourceMeetingId || null : null,
+      eventTitle: isProjectTask
+        ? task.projectId?.title || task.sourceMeetingId?.title || 'Project / Meeting Action'
+        : eventTitleMap.get(toIdStr(task.eventId)) || 'Event',
       currentAssignee: task.assigneeId
         ? { _id: task.assigneeId._id || task.assigneeId, fullName: task.assigneeId.fullName || 'Assignee' }
         : null,
@@ -1639,6 +1701,7 @@ async function executeExplicitTaskDecision({
   now,
 }) {
   const prevId = entry.currentAssignee?._id || null;
+  const TaskModel = entry.taskKind === 'PROJECT' ? ProjectTask : EventTask;
 
   if (decision.action === 'REASSIGN_MANUAL') {
     const targetUserId = decision.targetUserId;
@@ -1657,7 +1720,7 @@ async function executeExplicitTaskDecision({
       throw err;
     }
 
-    const updated = await EventTask.findOneAndUpdate(
+    const updated = await TaskModel.findOneAndUpdate(
       {
         _id: entry.taskId,
         clubId: club._id,
@@ -1690,6 +1753,14 @@ async function executeExplicitTaskDecision({
     );
 
     if (updated) {
+      const link =
+        entry.taskKind === 'PROJECT'
+          ? updated.projectId
+            ? `/clubs/${club._id}/projects/${updated.projectId}`
+            : updated.sourceMeetingId
+            ? `/clubs/${club._id}/meetings/${updated.sourceMeetingId}`
+            : '/my-work'
+          : `/clubs/${club._id}/events/${updated.eventId}`;
       await Notification.create(
         [
           {
@@ -1698,13 +1769,14 @@ async function executeExplicitTaskDecision({
             title: 'Task Reassigned via Handover',
             message: `Task "${updated.title}" was assigned to you during leadership handover.`,
             type: 'TASK',
-            link: `/clubs/${club._id}/events/${updated.eventId}`,
+            link,
           },
         ],
         { session }
       );
       return {
         taskId: updated._id,
+        taskKind: entry.taskKind || 'EVENT',
         action: 'REASSIGN_MANUAL',
         previousAssigneeId: prevId,
         newAssigneeId: targetUserId,
@@ -1715,7 +1787,7 @@ async function executeExplicitTaskDecision({
   }
 
   if (decision.action === 'UNASSIGN') {
-    const updated = await EventTask.findOneAndUpdate(
+    const updated = await TaskModel.findOneAndUpdate(
       {
         _id: entry.taskId,
         clubId: club._id,
@@ -1750,6 +1822,7 @@ async function executeExplicitTaskDecision({
     return updated
       ? {
           taskId: updated._id,
+          taskKind: entry.taskKind || 'EVENT',
           action: 'UNASSIGN',
           previousAssigneeId: prevId,
           newAssigneeId: null,
@@ -1759,7 +1832,7 @@ async function executeExplicitTaskDecision({
   }
 
   // KEEP_OPEN: record attributable handover review metadata without changing assignee or status
-  const updated = await EventTask.findOneAndUpdate(
+  const updated = await TaskModel.findOneAndUpdate(
     {
       _id: entry.taskId,
       clubId: club._id,
@@ -1793,6 +1866,7 @@ async function executeExplicitTaskDecision({
   return updated
     ? {
         taskId: updated._id,
+        taskKind: entry.taskKind || 'EVENT',
         action: 'KEEP_OPEN',
         previousAssigneeId: prevId,
         newAssigneeId: prevId,
@@ -1892,7 +1966,8 @@ export async function applyTransactionalTaskRollover({
       throw err;
     }
 
-    const updated = await EventTask.findOneAndUpdate(
+    const AutoTaskModel = entry.taskKind === 'PROJECT' ? ProjectTask : EventTask;
+    const updated = await AutoTaskModel.findOneAndUpdate(
       {
         _id: entry.taskId,
         clubId: club._id,
@@ -1927,11 +2002,21 @@ export async function applyTransactionalTaskRollover({
     if (updated) {
       reassignedResults.push({
         taskId: updated._id,
+        taskKind: entry.taskKind || 'EVENT',
         title: updated.title,
         previousAssigneeId: prevId,
         newAssigneeId: targetId,
         statusPreserved: updated.status,
       });
+
+      const autoLink =
+        entry.taskKind === 'PROJECT'
+          ? updated.projectId
+            ? `/clubs/${club._id}/projects/${updated.projectId}`
+            : updated.sourceMeetingId
+            ? `/clubs/${club._id}/meetings/${updated.sourceMeetingId}`
+            : '/my-work'
+          : `/clubs/${club._id}/events/${updated.eventId}`;
 
       await Notification.create(
         [
@@ -1941,7 +2026,7 @@ export async function applyTransactionalTaskRollover({
             title: 'Task Rolled Over via Handover',
             message: `Task "${updated.title}" transferred to you for ${entry.position.name}.`,
             type: 'TASK',
-            link: `/clubs/${club._id}/events/${updated.eventId}`,
+            link: autoLink,
           },
         ],
         { session }

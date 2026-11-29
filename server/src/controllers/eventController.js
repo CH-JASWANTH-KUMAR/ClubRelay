@@ -176,7 +176,8 @@ export async function getEvent(req, res, next) {
     const event = await Event.findById(req.params.eventId)
       .populate('leadOrganizerId', 'fullName email avatarUrl department')
       .populate('clubId', 'name code category facultyCoordinatorId campusId workspaceOwnerId activeTermId structureMode')
-      .populate('academicTermId', 'name isCurrent');
+      .populate('academicTermId', 'name isCurrent')
+      .populate('projectId', 'title status');
 
     if (!event || !event.clubId) {
       return res.status(404).json({

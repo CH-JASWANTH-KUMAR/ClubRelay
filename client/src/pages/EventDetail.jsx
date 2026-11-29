@@ -792,6 +792,19 @@ export function EventDetail() {
                     {eventData.venueName || 'Campus Venue TBD'}
                   </span>
                 </div>
+                {eventData.projectId?.title && (
+                  <div className="flex justify-between items-center py-1.5 border-b border-border">
+                    <span className="text-charcoal-500 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-forest-700" /> Parent Project
+                    </span>
+                    <Link
+                      to={`/clubs/${effectiveClubId}/projects/${eventData.projectId._id}`}
+                      className="font-semibold text-forest-800 hover:underline"
+                    >
+                      {eventData.projectId.title}
+                    </Link>
+                  </div>
+                )}
               </div>
             </Card>
 

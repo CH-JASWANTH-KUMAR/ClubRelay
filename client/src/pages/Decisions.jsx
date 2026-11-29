@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useToast } from '../context/ToastContext';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
 import { Card } from '../components/ui/Card';
@@ -7,6 +7,7 @@ import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
 import { Input, Textarea } from '../components/ui/Input';
+import { Select } from '../components/ui/Select';
 import { PageHeader } from '../components/layout/PageHeader';
 import { PaginationBar } from '../components/ui/PaginationBar';
 import { useAnimeScope } from '../hooks/useAnimeScope';
@@ -29,7 +30,11 @@ export function Decisions() {
     meetingDate: new Date().toISOString().split('T')[0],
     attendees: 'Sarah Jenkins, Alex Rivera, David Kalu',
     outcome: 'APPROVED',
+    projectId: '',
+    meetingId: '',
   });
+  const [projects, setProjects] = useState([]);
+  const [meetings, setMeetings] = useState([]);
 
   const cardsRef = useAnimeScope(
     ({ root, animate }) => {
@@ -87,6 +92,8 @@ export function Decisions() {
         meetingDate: formData.meetingDate,
         attendees: attendeesList,
         outcome: formData.outcome,
+        ...(formData.projectId ? { projectId: formData.projectId } : {}),
+        ...(formData.meetingId ? { meetingId: formData.meetingId } : {}),
       });
 
       addToast('Executive decision recorded in official minutes', 'success');
@@ -97,6 +104,8 @@ export function Decisions() {
         meetingDate: new Date().toISOString().split('T')[0],
         attendees: '',
         outcome: 'APPROVED',
+        projectId: '',
+        meetingId: '',
       });
       setPage(1);
       await fetchDecisions();
@@ -111,7 +120,18 @@ export function Decisions() {
         title="Executive Decisions & Minutes"
         subtitle="Official governance resolutions, voting records, and executive board action items"
         actions={
-          <Button size="sm" onClick={() => setShowAddModal(true)}>
+          <Button
+            size="sm"
+            onClick={async () => {
+              setShowAddModal(true);
+              const [pJson, mJson] = await Promise.all([
+                apiClient.get(`/api/v1/clubs/${clubId}/projects?limit=50`).catch(() => null),
+                apiClient.get(`/api/v1/clubs/${clubId}/meetings?limit=50`).catch(() => null),
+              ]);
+              if (pJson?.data?.projects) setProjects(pJson.data.projects);
+              if (mJson?.data?.meetings) setMeetings(mJson.data.meetings);
+            }}
+          >
             <Plus className="w-4 h-4" /> Record Board Decision
           </Button>
         }
@@ -152,6 +172,21 @@ export function Decisions() {
               </div>
 
               <p className="text-xs text-charcoal-700 leading-relaxed mb-4">{d.summary}</p>
+
+              {(d.projectId?.title || d.meetingId?.title) && (
+                <div className="flex flex-wrap gap-2 mb-3 text-[11px]">
+                  {d.projectId?.title && (
+                    <Link to={`/clubs/${clubId}/projects/${d.projectId._id}`}>
+                      <Badge variant="planning" size="sm">Project: {d.projectId.title}</Badge>
+                    </Link>
+                  )}
+                  {d.meetingId?.title && (
+                    <Link to={`/clubs/${clubId}/meetings/${d.meetingId._id}`}>
+                      <Badge variant="default" size="sm">Meeting: {d.meetingId.title}</Badge>
+                    </Link>
+                  )}
+                </div>
+              )}
 
               {d.attendees && d.attendees.length > 0 && (
                 <div className="flex items-center gap-2 text-xs text-charcoal-500 mb-3">
@@ -226,6 +261,29 @@ export function Decisions() {
             onChange={(e) => setFormData({ ...formData, attendees: e.target.value })}
             placeholder="Sarah Jenkins, Alex Rivera, David Kalu"
           />
+
+          {(projects.length > 0 || meetings.length > 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Select
+                label="Linked Project (Optional)"
+                value={formData.projectId}
+                onChange={(e) => setFormData({ ...formData, projectId: e.target.value })}
+                options={[
+                  { label: 'None', value: '' },
+                  ...projects.map((p) => ({ label: p.title, value: p._id })),
+                ]}
+              />
+              <Select
+                label="Originating Meeting (Optional)"
+                value={formData.meetingId}
+                onChange={(e) => setFormData({ ...formData, meetingId: e.target.value })}
+                options={[
+                  { label: 'None', value: '' },
+                  ...meetings.map((m) => ({ label: m.title, value: m._id })),
+                ]}
+              />
+            </div>
+          )}
 
           <Textarea
             label="Resolution Summary"

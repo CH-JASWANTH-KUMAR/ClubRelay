@@ -35,6 +35,16 @@ const MOCK_USER = {
         'handover.manage_all',
         'handover.approve',
         'reports.view',
+        'projects.view',
+        'projects.create',
+        'projects.edit',
+        'projects.manage_tasks',
+        'meetings.view',
+        'meetings.create',
+        'meetings.edit',
+        'meetings.manage_attendance',
+        'decisions.view',
+        'decisions.record',
       ],
     },
   ],
@@ -1081,5 +1091,335 @@ test.describe('ClubRelay Package 6 Continuity E2E Journey', () => {
     await page.getByRole('button', { name: /Export CSV/i }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toContain('-attendance-report.csv');
+  });
+
+  test('Package 7B Projects, Milestones, Meetings, Decisions & Follow-up Actions E2E journey (route-mocked) + private access denial', async ({
+    page,
+  }) => {
+    let projects = [];
+    let milestones = [];
+    let projectTasks = [];
+    let linkedEvents = [];
+    let meetings = [];
+    let participants = [
+      {
+        _id: 'part-ada',
+        userId: { _id: 'user-1', fullName: 'Ada Lovelace', email: 'ada@pcu.edu' },
+        roleLabel: 'Organizer',
+        attendanceStatus: 'INVITED',
+      },
+    ];
+    let agendaItems = [];
+    let minutesStatus = 'DRAFT';
+    let minutesSummary = '';
+    let decisions = [];
+    let unauthorizedMode = false;
+
+    await installApiMocks(page, {
+      handle: async (route, { method, pathname, req }) => {
+        if (pathname === '/api/v1/auth/me' && unauthorizedMode) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                user: {
+                  ...MOCK_USER,
+                  _id: 'user-outsider',
+                  fullName: 'Outside Viewer',
+                  memberships: [
+                    {
+                      clubId: MOCK_CLUB,
+                      clubRole: 'CUSTOM_MEMBER',
+                      status: 'ACTIVE',
+                      capabilities: ['club.view_overview', 'meetings.view'],
+                    },
+                  ],
+                },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                club: MOCK_CLUB,
+                departments: [{ _id: 'dept-1', name: 'Robotics Hardware' }],
+                positions: [{ _id: 'pos-1', name: 'Initiative Lead' }],
+                metrics: { memberCount: 2 },
+                leadership: [],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/members` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                members: [
+                  { userId: { _id: 'user-1', fullName: 'Ada Lovelace', email: 'ada@pcu.edu' }, status: 'ACTIVE' },
+                  { userId: { _id: 'user-2', fullName: 'Grace Hopper', email: 'grace@pcu.edu' }, status: 'ACTIVE' },
+                ],
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/projects` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: { projects, pagination: { page: 1, totalPages: 1, total: projects.length } },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/projects` && method === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          const newProj = {
+            _id: 'proj-e2e-1',
+            title: body.title,
+            description: body.description || '',
+            status: 'ACTIVE',
+            priority: body.priority || 'HIGH',
+            ownerId: { _id: 'user-1', fullName: 'Ada Lovelace' },
+            academicTermId: { name: 'Fall 2026' },
+            progress: { progressPercent: 0, milestonesTotal: 0, milestonesCompleted: 0, overdueMilestones: 0, tasksTotal: 0, tasksDone: 0, overdueTasks: 0 },
+          };
+          projects = [newProj];
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: { project: newProj } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/projects/proj-e2e-1` && method === 'GET') {
+          const doneCount = projectTasks.filter((t) => t.status === 'DONE').length;
+          const progressPercent = projectTasks.length + milestones.length > 0
+            ? Math.round(((doneCount + milestones.filter((m) => m.status === 'COMPLETED').length) / (projectTasks.length + milestones.length)) * 100)
+            : 0;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                project: {
+                  ...projects[0],
+                  progress: {
+                    progressPercent,
+                    milestonesTotal: milestones.length,
+                    milestonesCompleted: milestones.filter((m) => m.status === 'COMPLETED').length,
+                    overdueMilestones: 0,
+                    tasksTotal: projectTasks.length,
+                    tasksDone: doneCount,
+                    overdueTasks: 0,
+                  },
+                },
+                milestones,
+                tasks: projectTasks,
+                linkedEvents,
+                linkedMeetings: meetings,
+                linkedDecisions: decisions,
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/projects/proj-e2e-1/milestones` && method === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          const ms = { _id: 'ms-e2e-1', title: body.title, status: 'NOT_STARTED', ownerId: { fullName: 'Ada Lovelace' } };
+          milestones = [ms];
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: { milestone: ms } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/projects/proj-e2e-1/events/evt-1` && method === 'POST') {
+          linkedEvents = [{ _id: 'evt-1', title: 'Autonomous Drone Lab', eventType: 'WORKSHOP', status: 'APPROVED' }];
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { event: linkedEvents[0] } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings` && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: { meetings, pagination: { page: 1, totalPages: 1, total: meetings.length } } }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings` && method === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          const mtg = {
+            _id: 'mtg-e2e-1',
+            title: body.title,
+            status: 'SCHEDULED',
+            visibility: body.visibility || 'PRIVATE',
+            minutesStatus: 'DRAFT',
+            meetingType: body.meetingType || 'PROJECT_REVIEW',
+            scheduledStart: body.scheduledStart,
+            scheduledEnd: body.scheduledEnd,
+            projectId: projects[0] || null,
+            organizerId: { fullName: 'Ada Lovelace' },
+          };
+          meetings = [mtg];
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: { meeting: mtg } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings/mtg-e2e-1` && method === 'GET') {
+          if (unauthorizedMode) {
+            await route.fulfill({
+              status: 403,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                success: false,
+                error: { code: 'FORBIDDEN_PRIVATE_MEETING', message: 'Private meeting minutes and participant records are restricted to invited participants and meeting organizers.' },
+              }),
+            });
+            return true;
+          }
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                meeting: { ...meetings[0], agendaItems, minutesStatus, minutesSummary, discussionNotes: 'Reviewed lab milestones.', minutesFinalizedAt: minutesStatus === 'FINALIZED' ? '2026-11-20T12:00:00.000Z' : null, minutesFinalizedById: { fullName: 'Ada Lovelace' }, minutesRevisions: [] },
+                participants,
+                attendanceSummary: { totalParticipants: participants.length, invited: participants.filter((p) => p.attendanceStatus === 'INVITED').length, attended: participants.filter((p) => p.attendanceStatus === 'ATTENDED').length, absent: 0, excused: 0 },
+                decisions,
+                followUpActions: projectTasks,
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings/mtg-e2e-1/participants` && method === 'POST') {
+          participants = [...participants, { _id: 'part-grace', userId: { _id: 'user-2', fullName: 'Grace Hopper', email: 'grace@pcu.edu' }, roleLabel: 'Participant', attendanceStatus: 'INVITED' }];
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: { participant: participants[1] } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings/mtg-e2e-1/participants/part-grace/attendance` && method === 'POST') {
+          participants = participants.map((p) => (p._id === 'part-grace' ? { ...p, attendanceStatus: 'ATTENDED' } : p));
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { participant: participants[1] } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings/mtg-e2e-1/agenda` && method === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          agendaItems = body.agendaItems || [];
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { meeting: { ...meetings[0], agendaItems } } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings/mtg-e2e-1/minutes` && method === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          minutesSummary = body.minutesSummary;
+          if (body.finalize) minutesStatus = 'FINALIZED';
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { meeting: { ...meetings[0], minutesStatus, minutesSummary } } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/decisions` && method === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          const dec = { _id: 'dec-e2e-1', title: body.title, summary: body.summary, outcome: body.outcome || 'APPROVED' };
+          decisions = [dec];
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: { decision: dec } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/meetings/mtg-e2e-1/follow-ups` && method === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          const act = { _id: 'act-e2e-1', title: body.title, status: 'TODO', priority: body.priority || 'HIGH', assigneeId: { _id: 'user-2', fullName: 'Grace Hopper' }, projectId: projects[0] };
+          projectTasks = [act];
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ success: true, data: { action: act, task: act } }) });
+          return true;
+        }
+        if (pathname === `/api/v1/clubs/${MOCK_CLUB._id}/project-tasks/act-e2e-1` && method === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          projectTasks = projectTasks.map((t) => (t._id === 'act-e2e-1' ? { ...t, status: body.status } : t));
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { task: projectTasks[0] } }) });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    // 1. Create project
+    await page.goto('/clubs/club-1/projects');
+    await page.getByRole('button', { name: /New Project/i }).click();
+    await page.getByLabel(/Project Title/i).fill('Lunar Rover Prototype');
+    await page.getByRole('button', { name: /^Create Project$/i }).click();
+    await expect(page.getByText('Lunar Rover Prototype')).toBeVisible();
+
+    // 2-3. Open project, add milestone & link event
+    await page.getByRole('button', { name: /Open Project Workspace/i }).click();
+    await page.getByRole('button', { name: /Add Milestone/i }).click();
+    await page.getByLabel(/Milestone Title/i).fill('Wheel Assembly Freeze');
+    await page.getByRole('button', { name: /Create Milestone/i }).click();
+    await expect(page.getByText('Wheel Assembly Freeze')).toBeVisible();
+
+    await page.getByRole('button', { name: /Linked Events/i }).click();
+    await page.getByRole('button', { name: /Link Event/i }).click();
+    await page.getByLabel(/Select Event/i).selectOption('evt-1');
+    await page.getByRole('button', { name: /^Link Event$/i }).last().click();
+    await expect(page.getByText('Autonomous Drone Lab')).toBeVisible();
+
+    // 4. Schedule meeting for project
+    await page.goto('/clubs/club-1/meetings');
+    await page.getByRole('button', { name: /Schedule Meeting/i }).first().click();
+    await page.getByLabel(/Meeting Title/i).fill('Rover Wheel Review Sync');
+    await page.getByLabel(/Visibility/i).selectOption('PRIVATE');
+    await page.getByLabel(/Project \(Optional\)/i).selectOption('proj-e2e-1');
+    await page.getByLabel(/Start Date & Time/i).fill('2026-12-05T10:00');
+    await page.getByLabel(/End Date & Time/i).fill('2026-12-05T11:00');
+    await page.getByRole('button', { name: /^Schedule Meeting$/i }).last().click();
+    await expect(page.getByText('Rover Wheel Review Sync')).toBeVisible();
+
+    // 5-10. Open meeting, add participant, record attendance, prepare agenda, finalize minutes, record decision, assign follow-up
+    await page.getByRole('button', { name: /Open Meeting/i }).click();
+    await page.getByLabel(/Add Participant/i).selectOption('user-2');
+    await page.getByRole('button', { name: /^Add$/i }).click();
+    await expect(page.locator('span', { hasText: 'Grace Hopper' })).toBeVisible();
+    await page.getByRole('button', { name: /^Present$/i }).nth(1).click();
+
+    await page.getByRole('button', { name: /^Agenda/i }).click();
+    await page.getByLabel(/Add Agenda Topic/i).fill('Review wheel traction tests');
+    await page.getByRole('button', { name: /Add Item/i }).click();
+    await page.getByRole('button', { name: /Save Agenda/i }).click();
+
+    await page.getByRole('button', { name: /^Minutes/i }).click();
+    await page.getByLabel(/Executive Minutes Summary/i).fill('Approved rocker-bogie suspension spec.');
+    await page.getByRole('button', { name: /Finalize Minutes/i }).click();
+    await expect(page.getByRole('button', { name: /Amend Finalized Minutes/i })).toBeVisible();
+
+    await page.getByRole('button', { name: /^Decisions/i }).click();
+    await page.getByRole('button', { name: /Record Decision/i }).click();
+    await page.getByLabel(/Decision Title/i).fill('Select 3D-Printed Nylon Hubs');
+    await page.getByLabel(/Summary & Resolution/i).fill('Use carbon-reinforced nylon hubs for weight savings.');
+    await page.getByRole('button', { name: /Save Decision/i }).click();
+    await expect(page.getByText('Select 3D-Printed Nylon Hubs')).toBeVisible();
+
+    await page.getByRole('button', { name: /^Follow-Ups/i }).click();
+    await page.getByRole('button', { name: /Add Follow-Up Action/i }).click();
+    await page.getByLabel(/Action Title/i).fill('Order carbon-nylon filament spools');
+    await page.getByLabel(/Assign To Member/i).selectOption('user-2');
+    await page.getByRole('button', { name: /Create Follow-Up Action/i }).click();
+    await expect(page.getByText('Order carbon-nylon filament spools')).toBeVisible();
+
+    // 11-13. Navigate to Project, verify action appears, complete action, verify progress bar updates (50%)
+    await page.goto('/clubs/club-1/projects/proj-e2e-1');
+    await page.getByRole('button', { name: /Tasks & Actions/i }).click();
+    await expect(page.getByText('Order carbon-nylon filament spools')).toBeVisible();
+    await page.getByRole('button', { name: /Mark Done/i }).click();
+    await expect(page.getByText('50%')).toBeVisible();
+
+    // 14. Unauthorized user denied private operational meeting details
+    unauthorizedMode = true;
+    await page.goto('/clubs/club-1/meetings/mtg-e2e-1');
+    await expect(page.getByRole('alert')).toContainText(/Private meeting minutes/i);
   });
 });

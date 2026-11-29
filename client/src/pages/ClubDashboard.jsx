@@ -39,6 +39,7 @@ export function ClubDashboard() {
   const [readinessError, setReadinessError] = useState('');
   const [continuityAlerts, setContinuityAlerts] = useState([]);
   const [alertSummary, setAlertSummary] = useState(null);
+  const [opsSummary, setOpsSummary] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const containerRef = useAnimeScope(
@@ -78,7 +79,7 @@ export function ClubDashboard() {
         }
 
         let capturedReadinessError = '';
-        const [readinessJson, alertsJson] = await Promise.all([
+        const [readinessJson, alertsJson, opsJson] = await Promise.all([
           apiClient.get(`/api/v1/clubs/${clubId}/continuity/readiness`).catch((err) => {
             if (err?.status && err.status !== 403 && err.status !== 404) {
               capturedReadinessError =
@@ -87,11 +88,13 @@ export function ClubDashboard() {
             return null;
           }),
           apiClient.get(`/api/v1/clubs/${clubId}/continuity/alerts?limit=6`).catch(() => null),
+          apiClient.get(`/api/v1/clubs/${clubId}/operations-summary`).catch(() => null),
         ]);
         setReadinessError(capturedReadinessError);
         setReadiness(readinessJson?.data || null);
         setContinuityAlerts(Array.isArray(alertsJson?.data?.alerts) ? alertsJson.data.alerts : []);
         setAlertSummary(alertsJson?.data?.summary || null);
+        setOpsSummary(opsJson?.data || null);
       } catch (err) {
         console.error(err);
       } finally {
@@ -617,6 +620,83 @@ export function ClubDashboard() {
               </div>
             </Card>
           </div>
+
+          {opsSummary && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Card className="dash-widget space-y-3 text-xs">
+                <CardHeader
+                  title="Active Projects & Milestones"
+                  subtitle={`${opsSummary.activeProjects?.length || 0} active · ${opsSummary.overdueMilestones?.length || 0} overdue milestone(s)`}
+                  action={
+                    <Link to={`/clubs/${clubId}/projects`} className="text-forest-700 font-semibold hover:underline">
+                      All Projects
+                    </Link>
+                  }
+                />
+                {(opsSummary.activeProjects || []).length === 0 ? (
+                  <p className="text-charcoal-400 text-center py-4">No active projects logged.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {opsSummary.activeProjects.slice(0, 3).map((p) => (
+                      <Link
+                        key={p._id}
+                        to={`/clubs/${clubId}/projects/${p._id}`}
+                        className="block p-2 rounded border border-border hover:border-forest-600 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-charcoal-900 truncate">{p.title}</span>
+                          <Badge variant="planning" size="sm">{p.status}</Badge>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </Card>
+
+              <Card className="dash-widget space-y-3 text-xs">
+                <CardHeader
+                  title="Meetings & Follow-Up Actions"
+                  subtitle={`${opsSummary.upcomingMeetings?.length || 0} upcoming · ${opsSummary.openFollowUpActions?.length || 0} open action(s)`}
+                  action={
+                    <Link to={`/clubs/${clubId}/meetings`} className="text-forest-700 font-semibold hover:underline">
+                      All Meetings
+                    </Link>
+                  }
+                />
+                {(opsSummary.upcomingMeetings || []).length === 0 &&
+                (opsSummary.recentlyFinalizedMeetings || []).length === 0 ? (
+                  <p className="text-charcoal-400 text-center py-4">No scheduled or recently finalized meetings.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {(opsSummary.upcomingMeetings || []).slice(0, 2).map((m) => (
+                      <Link
+                        key={m._id}
+                        to={`/clubs/${clubId}/meetings/${m._id}`}
+                        className="block p-2 rounded border border-border hover:border-forest-600 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-charcoal-900 truncate">{m.title}</span>
+                          <Badge variant="proposed" size="sm">Upcoming</Badge>
+                        </div>
+                      </Link>
+                    ))}
+                    {(opsSummary.recentlyFinalizedMeetings || []).slice(0, 2).map((m) => (
+                      <Link
+                        key={`fin-${m._id}`}
+                        to={`/clubs/${clubId}/meetings/${m._id}`}
+                        className="block p-2 rounded border border-border hover:border-forest-600 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-charcoal-900 truncate">{m.title}</span>
+                          <Badge variant="approved" size="sm">Finalized Minutes</Badge>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
         </div>
 
         {/* Right Column: Active Leadership Roster & Historical Continuity */}

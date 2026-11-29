@@ -270,6 +270,71 @@ export function renderEmailTemplate(template, payload = {}) {
       return { subject: metaMap.subject, html, text };
     }
 
+    case 'MEETING_INVITATION':
+    case 'MEETING_SCHEDULE_UPDATED':
+    case 'MEETING_CANCELLED':
+    case 'PROJECT_TASK_ASSIGNED':
+    case 'MEETING_ACTION_ASSIGNED': {
+      const recipientName = payload.fullName || 'there';
+      const clubName = payload.clubName || 'Organization';
+      const title = payload.itemTitle || 'Club Operation Update';
+      const relativePath = payload.relativePath || '/my-work';
+      const actionUrl = buildClientUrl(relativePath);
+      const scheduleText = payload.scheduleDate ? new Date(payload.scheduleDate).toUTCString() : 'TBD';
+
+      const config = {
+        MEETING_INVITATION: {
+          subject: `Meeting invitation: ${title}`,
+          heading: `You were added to ${title}`,
+          summary: `${clubName} invited you to attend "${title}" scheduled for ${scheduleText}.`,
+          cta: 'View Meeting Schedule & Agenda',
+        },
+        MEETING_SCHEDULE_UPDATED: {
+          subject: `Meeting schedule updated: ${title}`,
+          heading: `Schedule updated for ${title}`,
+          summary: `The schedule or location for "${title}" (${clubName}) has been updated (${scheduleText}).`,
+          cta: 'View Updated Meeting',
+        },
+        MEETING_CANCELLED: {
+          subject: `Meeting cancelled: ${title}`,
+          heading: `${title} has been cancelled`,
+          summary: `The "${title}" meeting hosted by ${clubName} has been cancelled by the organizer.`,
+          cta: 'View Meeting Status',
+        },
+        PROJECT_TASK_ASSIGNED: {
+          subject: `Project task assigned: ${title}`,
+          heading: `New project task assigned`,
+          summary: `You were assigned the project task "${title}" inside ${clubName}.`,
+          cta: 'Open Task Details',
+        },
+        MEETING_ACTION_ASSIGNED: {
+          subject: `Meeting follow-up action assigned: ${title}`,
+          heading: `Follow-up action assigned to you`,
+          summary: `You were assigned the follow-up action "${title}" from a ${clubName} meeting.`,
+          cta: 'Open My Work',
+        },
+      }[template];
+
+      const text = [
+        `Hi ${recipientName},`,
+        '',
+        config.summary,
+        '',
+        `Open in ClubRelay: ${actionUrl}`,
+      ].join('\n');
+
+      const html = wrapBrandedHtml({
+        heading: config.heading,
+        previewText: config.summary,
+        bodyHtml: `<p style="margin:0 0 12px;">Hi ${escapeHtml(recipientName)},</p>
+          <p style="margin:0 0 12px;">${escapeHtml(config.summary)}</p>`,
+        ctaLabel: config.cta,
+        ctaUrl: actionUrl,
+        footerNote: `Operational notification for ${clubName} via ClubRelay.`,
+      });
+      return { subject: config.subject, html, text };
+    }
+
     default:
       throw new Error(`Unsupported email template: ${template}`);
   }

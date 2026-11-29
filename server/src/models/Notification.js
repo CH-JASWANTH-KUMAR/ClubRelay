@@ -35,6 +35,8 @@ const notificationSchema = new mongoose.Schema(
         'MEMBER_JOINED',
         'ORGANIZATION',
         'EVENT_REGISTRATION',
+        'PROJECT',
+        'MEETING',
       ],
       default: 'SYSTEM',
     },

@@ -29,6 +29,10 @@ const KnowledgeBase = lazyNamed(() => import('./pages/KnowledgeBase'), 'Knowledg
 const Directory = lazyNamed(() => import('./pages/Directory'), 'Directory');
 const Decisions = lazyNamed(() => import('./pages/Decisions'), 'Decisions');
 const HandoverCenter = lazyNamed(() => import('./pages/HandoverCenter'), 'HandoverCenter');
+const ProjectsList = lazyNamed(() => import('./pages/ProjectsList'), 'ProjectsList');
+const ProjectDetail = lazyNamed(() => import('./pages/ProjectDetail'), 'ProjectDetail');
+const MeetingsList = lazyNamed(() => import('./pages/MeetingsList'), 'MeetingsList');
+const MeetingDetail = lazyNamed(() => import('./pages/MeetingDetail'), 'MeetingDetail');
 const FacultyApprovals = lazyNamed(() => import('./pages/FacultyApprovals'), 'FacultyApprovals');
 const AnnualReports = lazyNamed(() => import('./pages/AnnualReports'), 'AnnualReports');
 const Members = lazyNamed(() => import('./pages/Members'), 'Members');
@@ -120,6 +124,10 @@ export function AppRoutes() {
             <Route path="/clubs/:clubId/settings" element={<OrganizationSettings />} />
             <Route path="/clubs/:clubId/events" element={<EventsList />} />
             <Route path="/clubs/:clubId/events/:eventId" element={<EventDetail />} />
+            <Route path="/clubs/:clubId/projects" element={<ProjectsList />} />
+            <Route path="/clubs/:clubId/projects/:projectId" element={<ProjectDetail />} />
+            <Route path="/clubs/:clubId/meetings" element={<MeetingsList />} />
+            <Route path="/clubs/:clubId/meetings/:meetingId" element={<MeetingDetail />} />
             <Route path="/clubs/:clubId/memory" element={<KnowledgeBase />} />
             <Route path="/clubs/:clubId/directory" element={<Directory />} />
             <Route path="/clubs/:clubId/decisions" element={<Decisions />} />

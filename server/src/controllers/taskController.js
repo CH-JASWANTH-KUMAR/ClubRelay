@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 import {
   EventTask,
+  ProjectTask,
   Event,
   ClubMembership,
   Membership,
@@ -580,18 +581,39 @@ export async function getMyWorkTasks(req, res, next) {
       filter.priority = req.query.priority;
     }
 
-    const [tasks, allMatchingMeta] = await Promise.all([
+    const [eventTasks, projectTasks] = await Promise.all([
       EventTask.find(filter)
         .populate('eventId', 'title startDate endDate status clubId')
         .populate('clubId', 'name code avatarUrl')
         .populate('positionId', 'name isActive')
         .populate('departmentId', 'name color')
         .populate('prerequisiteTaskIds', 'title status')
-        .sort({ dueDate: 1, priority: -1, _id: -1 })
-        .skip(skip)
-        .limit(limit),
-      EventTask.find(filter).select('status dueDate').lean(),
+        .lean(),
+      ProjectTask.find(filter)
+        .populate('projectId', 'title status')
+        .populate('sourceMeetingId', 'title scheduledStart status')
+        .populate('linkedDecisionId', 'title outcome')
+        .populate('clubId', 'name code avatarUrl')
+        .populate('positionId', 'name isActive')
+        .populate('departmentId', 'name color')
+        .lean(),
     ]);
+
+    const priorityRank = { URGENT: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+    const combinedAll = [
+      ...eventTasks.map((t) => ({ ...t, taskType: 'EVENT' })),
+      ...projectTasks.map((t) => ({ ...t, taskType: 'PROJECT' })),
+    ].sort((a, b) => {
+      const aDue = a.dueDate ? new Date(a.dueDate).getTime() : Number.MAX_SAFE_INTEGER;
+      const bDue = b.dueDate ? new Date(b.dueDate).getTime() : Number.MAX_SAFE_INTEGER;
+      if (aDue !== bDue) return aDue - bDue;
+      const pDiff = (priorityRank[b.priority] || 0) - (priorityRank[a.priority] || 0);
+      if (pDiff !== 0) return pDiff;
+      return String(b._id).localeCompare(String(a._id));
+    });
+
+    const tasks = combinedAll.slice(skip, skip + limit);
+    const allMatchingMeta = combinedAll;
 
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());

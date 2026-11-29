@@ -177,7 +177,15 @@ export function MyWork() {
     if (updatingStatus) return;
     try {
       setUpdatingStatus(true);
-      await apiClient.put(`/api/v1/tasks/${taskId}`, { status: newStatus });
+      const taskObj = selectedTask && selectedTask._id === taskId ? selectedTask : tasks.find((t) => t._id === taskId);
+      const taskClubId = taskObj?.clubId?._id || taskObj?.clubId;
+      if (taskObj?.taskType === 'PROJECT' && taskClubId) {
+        await apiClient.put(`/api/v1/clubs/${taskClubId}/project-tasks/${taskId}`, {
+          status: newStatus,
+        });
+      } else {
+        await apiClient.put(`/api/v1/tasks/${taskId}`, { status: newStatus });
+      }
 
       addToast('Task status updated successfully', 'success');
       setSelectedTask((prev) => (prev ? { ...prev, status: newStatus } : null));
@@ -608,7 +616,7 @@ export function MyWork() {
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-charcoal-600">
-                      {t.eventId?.title || 'General Club Operations'}
+                      {t.eventId?.title || t.projectId?.title || t.sourceMeetingId?.title || 'General Club Operations'}
                     </td>
                     <td className="py-2.5 px-3">
                       <Badge

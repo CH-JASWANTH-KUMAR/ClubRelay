@@ -17,6 +17,8 @@ import {
   Network,
   Settings,
   Compass,
+  FolderKanban,
+  CalendarClock,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { clsx } from 'clsx';
@@ -67,6 +69,18 @@ export function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile
       label: 'Events',
       icon: Calendar,
       show: !!clubId && hasClubCapability('events.view', clubId),
+    },
+    {
+      to: `/clubs/${clubId}/projects`,
+      label: 'Projects',
+      icon: FolderKanban,
+      show: !!clubId && hasClubCapability('projects.view', clubId),
+    },
+    {
+      to: `/clubs/${clubId}/meetings`,
+      label: 'Meetings',
+      icon: CalendarClock,
+      show: !!clubId && hasClubCapability('meetings.view', clubId),
     },
     {
       to: `/clubs/${clubId}/structure`,
