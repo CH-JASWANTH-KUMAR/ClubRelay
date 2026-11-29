@@ -11,6 +11,7 @@ import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { PageHeader } from '../components/layout/PageHeader';
 import { AttachmentManager } from '../components/attachments/AttachmentManager';
+import { EventOperationsTab } from '../components/events/EventOperationsTab';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
   Calendar,
@@ -29,6 +30,10 @@ import {
   RotateCcw,
   Lock,
   Paperclip,
+  Ticket,
+  Settings,
+  CheckCircle2,
+  Copy,
 } from 'lucide-react';
 
 const LIFECYCLE_STAGES = [
@@ -85,6 +90,27 @@ export function EventDetail() {
   const [savingTask, setSavingTask] = useState(false);
   const [savingRetro, setSavingRetro] = useState(false);
   const [togglingTaskId, setTogglingTaskId] = useState(null);
+
+  // Package 7A Registration & Operations state
+  const [registrationSummary, setRegistrationSummary] = useState(null);
+  const [myRegistration, setMyRegistration] = useState(null);
+  const [issuedTicketCode, setIssuedTicketCode] = useState('');
+  const [registering, setRegistering] = useState(false);
+  const [cancellingReg, setCancellingReg] = useState(false);
+  const [issuingTicket, setIssuingTicket] = useState(false);
+  const [regActionError, setRegActionError] = useState('');
+  const [showConfigModal, setShowConfigModal] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [configError, setConfigError] = useState('');
+  const [configForm, setConfigForm] = useState({
+    enabled: false,
+    capacity: '',
+    waitlistEnabled: true,
+    allowCancellation: true,
+    audiencePolicy: 'CLUB_MEMBERS',
+    registrationOpensAt: '',
+    registrationClosesAt: '',
+  });
 
   const [taskForm, setTaskForm] = useState({
     title: '',
@@ -143,6 +169,8 @@ export function EventDetail() {
         setEventData(loadedEvent);
         setTasks(Array.isArray(json?.data?.tasks) ? json.data.tasks : []);
         setApprovals(Array.isArray(json?.data?.approvals) ? json.data.approvals : []);
+        setRegistrationSummary(json?.data?.registrationSummary || null);
+        setMyRegistration(json?.data?.myRegistration || null);
         setRetroForm({
           actualAttendance:
             loadedEvent.actualAttendance ?? loadedEvent.expectedAttendance ?? 0,
@@ -191,6 +219,22 @@ export function EventDetail() {
     !auth?.user ||
     isLeadOrganizer ||
     Boolean(auth.hasClubCapability?.('events.edit', effectiveClubId));
+
+  const isCampusAdmin = auth?.user?.campusRole === 'CAMPUS_ADMIN';
+  const facultyCoordinatorId =
+    eventData?.clubId?.facultyCoordinatorId?._id || eventData?.clubId?.facultyCoordinatorId;
+  const isAssignedFaculty = Boolean(
+    currentUserId && facultyCoordinatorId && currentUserId === facultyCoordinatorId
+  );
+
+  const canManageOperations =
+    !isCampusAdmin &&
+    !isAssignedFaculty &&
+    (isLeadOrganizer ||
+      Boolean(auth?.hasClubCapability?.('events.edit', effectiveClubId)) ||
+      Boolean(auth?.hasClubCapability?.('events.manage_attendance', effectiveClubId)));
+
+  const canReadReport = canManageOperations || isCampusAdmin || isAssignedFaculty;
 
   const canCreateTasks =
     !auth?.user ||
@@ -327,6 +371,159 @@ export function EventDetail() {
     }
   };
 
+  const toDateTimeLocalInput = (value) => {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const handleOpenConfigModal = () => {
+    const cfg = eventData?.registrationConfig || {};
+    setConfigError('');
+    setConfigForm({
+      enabled: Boolean(cfg.enabled),
+      capacity: cfg.capacity === null || cfg.capacity === undefined ? '' : String(cfg.capacity),
+      waitlistEnabled: cfg.waitlistEnabled !== undefined ? Boolean(cfg.waitlistEnabled) : true,
+      allowCancellation: cfg.allowCancellation !== undefined ? Boolean(cfg.allowCancellation) : true,
+      audiencePolicy: cfg.audiencePolicy || 'CLUB_MEMBERS',
+      registrationOpensAt: toDateTimeLocalInput(cfg.registrationOpensAt),
+      registrationClosesAt: toDateTimeLocalInput(cfg.registrationClosesAt),
+    });
+    setShowConfigModal(true);
+  };
+
+  const handleSaveConfig = async (e) => {
+    e.preventDefault();
+    if (savingConfig) return;
+    setConfigError('');
+
+    const rawCap = String(configForm.capacity ?? '').trim();
+    const parsedCap = rawCap === '' ? null : Number(rawCap);
+    if (parsedCap !== null && (!Number.isInteger(parsedCap) || parsedCap < 0)) {
+      setConfigError('Capacity must be blank (unlimited) or a non-negative whole number.');
+      return;
+    }
+
+    const opensAtIso = configForm.registrationOpensAt
+      ? new Date(configForm.registrationOpensAt).toISOString()
+      : null;
+    const closesAtIso = configForm.registrationClosesAt
+      ? new Date(configForm.registrationClosesAt).toISOString()
+      : null;
+
+    if (opensAtIso && closesAtIso && new Date(closesAtIso) <= new Date(opensAtIso)) {
+      setConfigError('Registration close timestamp must be after registration open timestamp.');
+      return;
+    }
+
+    try {
+      setSavingConfig(true);
+      const json = await apiClient.put(`/api/v1/events/${eventId}/registration-config`, {
+        enabled: Boolean(configForm.enabled),
+        capacity: parsedCap,
+        waitlistEnabled: Boolean(configForm.waitlistEnabled),
+        allowCancellation: Boolean(configForm.allowCancellation),
+        audiencePolicy: configForm.audiencePolicy,
+        registrationOpensAt: opensAtIso,
+        registrationClosesAt: closesAtIso,
+      });
+
+      const nextCfg = json?.data?.registrationConfig;
+      const nextSummary = json?.data?.summary;
+      const promotedCount = json?.data?.promotedCount || 0;
+
+      if (nextCfg) {
+        setEventData((prev) => (prev ? { ...prev, registrationConfig: nextCfg } : prev));
+      }
+      if (nextSummary) setRegistrationSummary(nextSummary);
+
+      addToast(
+        promotedCount > 0
+          ? `Registration settings saved (${promotedCount} waitlisted attendees auto-promoted).`
+          : 'Registration settings saved.',
+        'success'
+      );
+      setShowConfigModal(false);
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Failed to save registration settings.');
+      setConfigError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleRegisterForEvent = async () => {
+    if (registering) return;
+    try {
+      setRegistering(true);
+      setRegActionError('');
+      const json = await apiClient.post(`/api/v1/events/${eventId}/register`, {});
+      const reg = json?.data?.registration || null;
+      const ticket = json?.data?.ticketCode || '';
+      const nextSummary = json?.data?.summary || null;
+
+      setMyRegistration(reg);
+      if (ticket) setIssuedTicketCode(ticket);
+      if (nextSummary) setRegistrationSummary(nextSummary);
+
+      addToast(
+        reg?.status === 'WAITLISTED'
+          ? 'Added to event waitlist (FIFO queue).'
+          : 'Successfully registered for event!',
+        'success'
+      );
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Registration could not be completed.');
+      setRegActionError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setRegistering(false);
+    }
+  };
+
+  const handleIssueTicketPass = async () => {
+    if (issuingTicket) return;
+    try {
+      setIssuingTicket(true);
+      setRegActionError('');
+      const json = await apiClient.post(`/api/v1/events/${eventId}/my-registration/ticket`, {});
+      if (json?.data?.ticketCode) {
+        setIssuedTicketCode(json.data.ticketCode);
+        addToast('Single-use digital check-in code issued.', 'success');
+      }
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Could not issue digital check-in pass.');
+      setRegActionError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setIssuingTicket(false);
+    }
+  };
+
+  const handleCancelMyRegistration = async () => {
+    if (cancellingReg) return;
+    try {
+      setCancellingReg(true);
+      setRegActionError('');
+      const json = await apiClient.post(`/api/v1/events/${eventId}/my-registration/cancel`, {
+        reason: 'Attendee self-service cancellation',
+      });
+      setMyRegistration(json?.data?.registration || null);
+      setIssuedTicketCode('');
+      if (json?.data?.summary) setRegistrationSummary(json.data.summary);
+      addToast('Your registration has been cancelled.', 'success');
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Unable to cancel registration.');
+      setRegActionError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setCancellingReg(false);
+    }
+  };
+
   if (loading && !eventData) {
     return (
       <div className="text-center py-12 text-xs text-charcoal-500 font-medium">
@@ -411,7 +608,12 @@ export function EventDetail() {
         }`}
         badge={<Badge variant="default">{normalizedStatus}</Badge>}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {canManageOperations && normalizedStatus !== 'ARCHIVED' && (
+              <Button size="sm" variant="outline" onClick={handleOpenConfigModal}>
+                <Settings className="w-3.5 h-3.5" /> Registration Settings
+              </Button>
+            )}
             {normalizedStatus === 'DRAFT' && canSubmitProposal && (
               <Button size="sm" onClick={() => setShowSubmitModal(true)}>
                 <Send className="w-3.5 h-3.5" /> Submit Proposal
@@ -592,6 +794,186 @@ export function EventDetail() {
                 </div>
               </div>
             </Card>
+
+            {/* Registration & RSVP Card */}
+            <Card className="lg:col-span-3 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Ticket className="w-4 h-4 text-forest-700" />
+                  <h3 className="font-heading text-sm font-bold text-charcoal-900">
+                    Event Registration & Attendee Pass
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <Badge
+                    variant={
+                      eventData.registrationConfig?.enabled &&
+                      ['APPROVED', 'PLANNING', 'IN_PROGRESS'].includes(normalizedStatus)
+                        ? 'approved'
+                        : 'archived'
+                    }
+                    size="sm"
+                  >
+                    {normalizedStatus === 'ARCHIVED'
+                      ? 'Event Cancelled'
+                      : eventData.registrationConfig?.enabled
+                      ? ['APPROVED', 'PLANNING', 'IN_PROGRESS'].includes(normalizedStatus)
+                        ? registrationSummary?.remainingCapacity === 0
+                          ? registrationSummary?.waitlistEnabled
+                            ? 'Waitlist Open'
+                            : 'Full'
+                          : 'Registration Open'
+                        : 'Awaiting Event Approval'
+                      : 'Registration Not Enabled'}
+                  </Badge>
+                  <Badge variant="default" size="sm">
+                    Audience: {eventData.registrationConfig?.audiencePolicy || 'CLUB_MEMBERS'}
+                  </Badge>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded bg-subtle border border-border">
+                  <span className="text-[11px] text-charcoal-500 block">Seats Taken</span>
+                  <span className="font-bold text-charcoal-900 mt-0.5 block">
+                    {registrationSummary?.eligibleConfirmedCount ?? 0}
+                    {registrationSummary?.capacity !== null &&
+                    registrationSummary?.capacity !== undefined
+                      ? ` / ${registrationSummary.capacity}`
+                      : ' (Unlimited)'}
+                  </span>
+                </div>
+                <div className="p-3 rounded bg-subtle border border-border">
+                  <span className="text-[11px] text-charcoal-500 block">Remaining Capacity</span>
+                  <span className="font-bold text-charcoal-900 mt-0.5 block">
+                    {registrationSummary?.remainingCapacity === null ||
+                    registrationSummary?.remainingCapacity === undefined
+                      ? 'Unlimited'
+                      : registrationSummary.remainingCapacity}
+                  </span>
+                </div>
+                <div className="p-3 rounded bg-subtle border border-border">
+                  <span className="text-[11px] text-charcoal-500 block">Waitlisted</span>
+                  <span className="font-bold text-amberGold-900 mt-0.5 block">
+                    {registrationSummary?.waitlistedCount ?? 0}
+                  </span>
+                </div>
+                <div className="p-3 rounded bg-subtle border border-border">
+                  <span className="text-[11px] text-charcoal-500 block">Registration Deadline</span>
+                  <span className="font-semibold text-charcoal-900 mt-0.5 block">
+                    {eventData.registrationConfig?.registrationClosesAt
+                      ? formatDateSafe(eventData.registrationConfig.registrationClosesAt)
+                      : 'Until Event Start'}
+                  </span>
+                </div>
+              </div>
+
+              {regActionError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                >
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+                  <span>{regActionError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border text-xs">
+                {myRegistration && myRegistration.status !== 'CANCELLED' ? (
+                  <div className="flex flex-wrap items-center justify-between w-full gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-forest-700" />
+                        <span className="font-bold text-charcoal-900">
+                          Your Status: {myRegistration.status}
+                        </span>
+                        {myRegistration.promotedFromWaitlist && (
+                          <Badge variant="planning" size="sm">
+                            Promoted from Waitlist
+                          </Badge>
+                        )}
+                      </div>
+                      {issuedTicketCode && myRegistration.status === 'CONFIRMED' && (
+                        <div className="flex items-center gap-2 bg-forest-50 border border-forest-200 rounded px-2.5 py-1.5 text-[11px]">
+                          <span className="font-semibold text-forest-900">Check-In Code:</span>
+                          <code className="font-mono font-bold text-forest-900 select-all">
+                            {issuedTicketCode}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText?.(issuedTicketCode);
+                              addToast('Check-in code copied.', 'success');
+                            }}
+                            className="text-forest-700 hover:text-forest-900"
+                            title="Copy code"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {myRegistration.status === 'CONFIRMED' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={issuingTicket}
+                          onClick={handleIssueTicketPass}
+                        >
+                          <Ticket className="w-3.5 h-3.5" />
+                          {issuingTicket
+                            ? 'Generating…'
+                            : issuedTicketCode
+                            ? 'Rotate Pass Code'
+                            : 'Get Check-In Code'}
+                        </Button>
+                      )}
+                      {(myRegistration.status === 'CONFIRMED' ||
+                        myRegistration.status === 'WAITLISTED') &&
+                        eventData.registrationConfig?.allowCancellation !== false && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={cancellingReg}
+                            onClick={handleCancelMyRegistration}
+                          >
+                            {cancellingReg ? 'Cancelling…' : 'Cancel Registration'}
+                          </Button>
+                        )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between w-full gap-3">
+                    <span className="text-charcoal-600">
+                      {eventData.registrationConfig?.enabled
+                        ? ['APPROVED', 'PLANNING', 'IN_PROGRESS'].includes(normalizedStatus)
+                          ? 'Reserve your seat to receive an instant digital pass or FIFO waitlist spot.'
+                          : 'Registration will open once the organizer publishes an approved event.'
+                        : 'Organizer has not enabled attendee registration for this event yet.'}
+                    </span>
+
+                    {eventData.registrationConfig?.enabled &&
+                      ['APPROVED', 'PLANNING', 'IN_PROGRESS'].includes(normalizedStatus) && (
+                        <Button
+                          size="sm"
+                          disabled={registering}
+                          onClick={handleRegisterForEvent}
+                        >
+                          <Ticket className="w-3.5 h-3.5" />
+                          {registering
+                            ? 'Submitting RSVP…'
+                            : registrationSummary?.remainingCapacity === 0 &&
+                              registrationSummary?.waitlistEnabled
+                            ? 'Join Waitlist'
+                            : 'Register for Event'}
+                        </Button>
+                      )}
+                  </div>
+                )}
+              </div>
+            </Card>
           </div>
         )}
 
@@ -679,37 +1061,18 @@ export function EventDetail() {
           </Card>
         )}
 
-        {/* TAB 3: ATTENDEES */}
+        {/* TAB 3: ATTENDEES & EVENT OPERATIONS */}
         {activeTab === 'attendees' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Card className="text-center p-6">
-              <span className="text-xs text-charcoal-500 font-semibold block">Expected RSVPs</span>
-              <span className="text-3xl font-bold text-charcoal-900 mt-1 block">
-                {eventData.expectedAttendance || 0}
-              </span>
-              <p className="text-[11px] text-charcoal-400 mt-1">Initial capacity estimation</p>
-            </Card>
-
-            <Card className="text-center p-6">
-              <span className="text-xs text-charcoal-500 font-semibold block">Actual Checked In</span>
-              <span className="text-3xl font-bold text-forest-800 mt-1 block">
-                {eventData.actualAttendance || 0}
-              </span>
-              <p className="text-[11px] text-charcoal-400 mt-1">Verified on-site check-ins</p>
-            </Card>
-
-            <Card className="text-center p-6">
-              <span className="text-xs text-charcoal-500 font-semibold block">Turnout Yield</span>
-              <span className="text-3xl font-bold text-charcoal-900 mt-1 block">
-                {eventData.expectedAttendance
-                  ? `${Math.round(
-                      ((eventData.actualAttendance || 0) / eventData.expectedAttendance) * 100
-                    )}%`
-                  : '-'}
-              </span>
-              <p className="text-[11px] text-charcoal-400 mt-1">Attendance fulfillment rate</p>
-            </Card>
-          </div>
+          <EventOperationsTab
+            eventId={eventId}
+            eventData={eventData}
+            initialSummary={registrationSummary}
+            canManageOperations={canManageOperations}
+            canReadReport={canReadReport}
+            addToast={addToast}
+            onSummaryChange={setRegistrationSummary}
+            onOpenConfigModal={handleOpenConfigModal}
+          />
         )}
 
         {/* TAB 4: BUDGET */}
@@ -1114,6 +1477,114 @@ export function EventDetail() {
             </Button>
             <Button type="submit" disabled={savingRetro}>
               {savingRetro ? 'Saving…' : 'Finalize Retrospective'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Registration Settings Modal */}
+      <Modal
+        isOpen={showConfigModal}
+        onClose={() => !savingConfig && setShowConfigModal(false)}
+        title="Configure Event Registration & Capacity"
+      >
+        <form onSubmit={handleSaveConfig} className="space-y-4 text-xs">
+          {configError && (
+            <div
+              role="alert"
+              className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-700"
+            >
+              {configError}
+            </div>
+          )}
+
+          <label className="flex items-center gap-2 font-semibold text-charcoal-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={configForm.enabled}
+              onChange={(e) => setConfigForm({ ...configForm, enabled: e.target.checked })}
+              className="rounded border-border text-forest-700"
+            />
+            <span>Enable event registration & RSVPs</span>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Seat Capacity (blank = unlimited)"
+              type="number"
+              min="0"
+              value={configForm.capacity}
+              onChange={(e) => setConfigForm({ ...configForm, capacity: e.target.value })}
+              placeholder="Unlimited"
+            />
+            <Select
+              label="Eligible Audience Policy"
+              value={configForm.audiencePolicy}
+              onChange={(e) => setConfigForm({ ...configForm, audiencePolicy: e.target.value })}
+              options={[
+                { label: 'Organization Members Only', value: 'CLUB_MEMBERS' },
+                { label: 'All Campus Members', value: 'CAMPUS_MEMBERS' },
+                { label: 'Public / Open Campus', value: 'PUBLIC' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Registration Opens At (Optional)"
+              type="datetime-local"
+              value={configForm.registrationOpensAt}
+              onChange={(e) =>
+                setConfigForm({ ...configForm, registrationOpensAt: e.target.value })
+              }
+            />
+            <Input
+              label="Registration Closes At (Optional)"
+              type="datetime-local"
+              value={configForm.registrationClosesAt}
+              onChange={(e) =>
+                setConfigForm({ ...configForm, registrationClosesAt: e.target.value })
+              }
+            />
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <label className="flex items-center gap-2 text-charcoal-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={configForm.waitlistEnabled}
+                onChange={(e) =>
+                  setConfigForm({ ...configForm, waitlistEnabled: e.target.checked })
+                }
+                className="rounded border-border text-forest-700"
+              />
+              <span>Enable FIFO waitlist automatically when capacity is full</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-charcoal-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={configForm.allowCancellation}
+                onChange={(e) =>
+                  setConfigForm({ ...configForm, allowCancellation: e.target.checked })
+                }
+                className="rounded border-border text-forest-700"
+              />
+              <span>Allow attendees to cancel their own registration</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={savingConfig}
+              onClick={() => setShowConfigModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={savingConfig}>
+              {savingConfig ? 'Saving Settings…' : 'Save Registration Settings'}
             </Button>
           </div>
         </form>

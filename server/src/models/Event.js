@@ -79,6 +79,19 @@ const eventSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    registrationConfig: {
+      enabled: { type: Boolean, default: false },
+      capacity: { type: Number, default: null, min: 0 },
+      waitlistEnabled: { type: Boolean, default: false },
+      allowCancellation: { type: Boolean, default: true },
+      registrationOpensAt: { type: Date, default: null },
+      registrationClosesAt: { type: Date, default: null },
+      audiencePolicy: {
+        type: String,
+        enum: ['CLUB_MEMBERS', 'CAMPUS_MEMBERS', 'PUBLIC'],
+        default: 'CLUB_MEMBERS',
+      },
+    },
     tags: [{ type: String, trim: true }],
     retrospective: {
       summary: { type: String, default: '' },

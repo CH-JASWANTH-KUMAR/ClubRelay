@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
@@ -7,6 +7,7 @@ import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Modal';
+import { PaginationBar } from '../components/ui/PaginationBar';
 import { PageHeader } from '../components/layout/PageHeader';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
@@ -20,6 +21,8 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
+  Ticket,
+  MapPin,
 } from 'lucide-react';
 
 const STATUS_COLUMNS = [
@@ -61,6 +64,15 @@ export function MyWork() {
   // Selected Task Drawer / Modal
   const [selectedTask, setSelectedTask] = useState(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  // Event Registrations tab state (fetched lazily when selected)
+  const [registrations, setRegistrations] = useState([]);
+  const [regPagination, setRegPagination] = useState(null);
+  const [regPage, setRegPage] = useState(1);
+  const [regTimeframe, setRegTimeframe] = useState('UPCOMING');
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [cancellingRegId, setCancellingRegId] = useState(null);
 
   const containerRef = useAnimeScope(
     ({ root, animate }) => {
@@ -111,6 +123,55 @@ export function MyWork() {
     fetchMyWork(controller.signal);
     return () => controller.abort();
   }, [fetchMyWork]);
+
+  const fetchMyRegistrations = useCallback(
+    async (signal) => {
+      try {
+        setRegLoading(true);
+        setRegError('');
+        const params = new URLSearchParams();
+        params.set('timeframe', regTimeframe);
+        params.set('page', String(regPage));
+        params.set('limit', '15');
+        const json = await apiClient.get(`/api/v1/registrations/my?${params.toString()}`, {
+          signal,
+        });
+        setRegistrations(Array.isArray(json?.data?.registrations) ? json.data.registrations : []);
+        setRegPagination(json?.data?.pagination || null);
+      } catch (err) {
+        if (err?.code === 'ABORT_ERROR') return;
+        const msg = getApiErrorMessage(err, 'Failed to load event registrations');
+        setRegError(msg);
+      } finally {
+        setRegLoading(false);
+      }
+    },
+    [regTimeframe, regPage]
+  );
+
+  useEffect(() => {
+    if (activeView !== 'registrations') return;
+    const controller = new AbortController();
+    fetchMyRegistrations(controller.signal);
+    return () => controller.abort();
+  }, [activeView, fetchMyRegistrations]);
+
+  const handleCancelEventRegistration = async (reg) => {
+    const eventId = reg?.eventId?._id || reg?.eventId;
+    if (!eventId || cancellingRegId) return;
+    try {
+      setCancellingRegId(reg._id);
+      await apiClient.post(`/api/v1/events/${eventId}/my-registration/cancel`, {
+        reason: 'Cancelled from My Registrations',
+      });
+      addToast('Event registration cancelled.', 'success');
+      await fetchMyRegistrations();
+    } catch (err) {
+      addToast(getApiErrorMessage(err, 'Failed to cancel registration'), 'error');
+    } finally {
+      setCancellingRegId(null);
+    }
+  };
 
   const handleUpdateTaskStatus = async (taskId, newStatus) => {
     if (updatingStatus) return;
@@ -174,10 +235,157 @@ export function MyWork() {
             >
               <CalendarDays className="w-3.5 h-3.5" /> Calendar
             </button>
+            <button
+              onClick={() => setActiveView('registrations')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors ${
+                activeView === 'registrations'
+                  ? 'bg-surface text-forest-800 shadow-subtle'
+                  : 'text-charcoal-600 hover:text-charcoal-900'
+              }`}
+            >
+              <Ticket className="w-3.5 h-3.5" /> Registrations
+            </button>
           </div>
         }
       />
 
+      {activeView === 'registrations' ? (
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+            <div>
+              <h3 className="font-heading text-sm font-bold text-charcoal-900">
+                My Event Registrations
+              </h3>
+              <p className="text-xs text-charcoal-500">
+                View your confirmed seats, FIFO waitlist entries, digital passes, and past attendance history.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 text-xs">
+              {[
+                { key: 'UPCOMING', label: 'Upcoming' },
+                { key: 'PAST', label: 'Past' },
+                { key: 'ALL', label: 'All' },
+              ].map((tf) => (
+                <button
+                  key={tf.key}
+                  type="button"
+                  onClick={() => {
+                    setRegTimeframe(tf.key);
+                    setRegPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                    regTimeframe === tf.key
+                      ? 'bg-forest-700 text-white'
+                      : 'bg-subtle text-charcoal-700 hover:bg-muted'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {regLoading ? (
+            <div className="text-center py-10 text-xs text-charcoal-500">
+              Loading your event registrations…
+            </div>
+          ) : regError ? (
+            <div role="alert" className="text-center py-8 space-y-2 text-xs text-red-700">
+              <p>{regError}</p>
+              <Button size="sm" variant="outline" onClick={() => fetchMyRegistrations()}>
+                Retry
+              </Button>
+            </div>
+          ) : registrations.length === 0 ? (
+            <div className="text-center py-12 text-xs text-charcoal-400">
+              No event registrations found for the selected timeframe.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {registrations.map((reg) => {
+                const evt = reg.eventId || {};
+                const evtClubId = evt.clubId?._id || evt.clubId;
+                const canSelfCancel =
+                  (reg.status === 'CONFIRMED' || reg.status === 'WAITLISTED') &&
+                  evt.status !== 'ARCHIVED' &&
+                  evt.status !== 'COMPLETED' &&
+                  evt.registrationConfig?.allowCancellation !== false;
+
+                return (
+                  <div
+                    key={reg._id}
+                    className="p-3 rounded-lg border border-border bg-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-charcoal-900">
+                          {evt.title || 'Campus Event'}
+                        </span>
+                        <Badge
+                          variant={
+                            reg.status === 'CONFIRMED' || reg.status === 'ATTENDED'
+                              ? 'approved'
+                              : reg.status === 'WAITLISTED'
+                              ? 'proposed'
+                              : reg.status === 'NO_SHOW'
+                              ? 'urgent'
+                              : 'archived'
+                          }
+                          size="sm"
+                        >
+                          {reg.status}
+                        </Badge>
+                        {evt.clubId?.name && (
+                          <span className="text-[11px] font-medium text-forest-800">
+                            {evt.clubId.name}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-charcoal-500">
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {evt.startDate ? new Date(evt.startDate).toLocaleString() : 'Date TBD'}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <MapPin className="w-3 h-3" />
+                          {evt.venueName || 'Venue TBD'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      {evt._id && evtClubId && (
+                        <Link to={`/clubs/${evtClubId}/events/${evt._id}`}>
+                          <Button size="sm" variant="outline">
+                            Open Event Pass
+                          </Button>
+                        </Link>
+                      )}
+                      {canSelfCancel && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={cancellingRegId === reg._id}
+                          onClick={() => handleCancelEventRegistration(reg)}
+                        >
+                          {cancellingRegId === reg._id ? 'Cancelling…' : 'Cancel'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <PaginationBar
+            pagination={regPagination}
+            onPageChange={(nextPage) => setRegPage(nextPage)}
+            itemLabel="registrations"
+          />
+        </Card>
+      ) : (
+        <>
       {/* Quick Personal KPI Banner */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <Card className="p-3 text-center">
@@ -532,6 +740,8 @@ export function MyWork() {
             </Button>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Task Details & Status Update Modal */}

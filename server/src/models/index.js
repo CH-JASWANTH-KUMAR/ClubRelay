@@ -4,6 +4,7 @@ export { Club } from './Club.js';
 export { AcademicTerm } from './AcademicTerm.js';
 export { Membership } from './Membership.js';
 export { Event } from './Event.js';
+export { EventRegistration } from './EventRegistration.js';
 export { EventTask } from './EventTask.js';
 export { EventTemplate } from './EventTemplate.js';
 export { Approval } from './Approval.js';

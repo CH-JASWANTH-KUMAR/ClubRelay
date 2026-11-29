@@ -111,6 +111,11 @@ export const PERMISSION_MODULES = [
         label: 'Internal Event Sign-Off',
         description: 'Review and mark event proposals as internally cleared.',
       },
+      {
+        key: 'events.manage_attendance',
+        label: 'Manage Registrations & Attendance',
+        description: 'Configure capacity, manage waitlists, verify check-ins, and export attendee reports.',
+      },
     ],
   },
   {

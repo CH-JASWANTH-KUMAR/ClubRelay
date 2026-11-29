@@ -831,4 +831,255 @@ test.describe('ClubRelay Package 6 Continuity E2E Journey', () => {
     await page.getByRole('button', { name: /Task Rollover/i }).click();
     await expect(page.getByText('1 Auto-Transfer')).toBeVisible();
   });
+
+  test('Package 7A Event Operations journey: organizer settings, attendee RSVP/pass/cancel, attendance roster, waitlist promote & CSV export', async ({
+    page,
+  }) => {
+    let regEnabled = false;
+    let capacity = 2;
+    let myReg = null;
+    let rosterRows = [
+      {
+        _id: 'reg-wl-1',
+        status: 'WAITLISTED',
+        waitlistEnteredAt: '2026-10-01T10:00:00.000Z',
+        fifoPosition: 1,
+        userId: { fullName: 'Grace Hopper', email: 'grace@pcu.edu', department: 'CS' },
+      },
+    ];
+    let currentSummary = {
+      totalRegistrations: 2,
+      confirmedCount: 2,
+      waitlistedCount: 1,
+      cancelledCount: 0,
+      attendedCount: 0,
+      noShowCount: 0,
+      eligibleConfirmedCount: 2,
+      attendanceRate: 0,
+      capacity: 2,
+      remainingCapacity: 0,
+      registrationEnabled: false,
+      waitlistEnabled: true,
+      allowCancellation: true,
+      audiencePolicy: 'CLUB_MEMBERS',
+    };
+
+    await installApiMocks(page, {
+      handle: async (route, { method, pathname, req }) => {
+        if (pathname === '/api/v1/auth/csrf-token') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: { csrfToken: 'csrf-e2e-7a' } }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1' && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                event: {
+                  _id: 'evt-1',
+                  title: 'Autonomous Drone Lab',
+                  eventType: 'WORKSHOP',
+                  status: 'APPROVED',
+                  venueName: 'Maker Bay 202',
+                  leadOrganizerId: { _id: 'user-1', fullName: 'Ada Lovelace' },
+                  clubId: { _id: 'club-1', name: 'Robotics Collective', facultyCoordinatorId: 'fac-1' },
+                  registrationConfig: {
+                    enabled: regEnabled,
+                    capacity,
+                    waitlistEnabled: true,
+                    allowCancellation: true,
+                    audiencePolicy: 'CAMPUS_MEMBERS',
+                  },
+                },
+                tasks: [],
+                approvals: [],
+                registrationSummary: { ...currentSummary, capacity, registrationEnabled: regEnabled },
+                myRegistration: myReg,
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/registration-config' && method === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          regEnabled = Boolean(body.enabled);
+          capacity = body.capacity ?? capacity;
+          currentSummary = {
+            ...currentSummary,
+            capacity,
+            remainingCapacity: Math.max(0, capacity - currentSummary.eligibleConfirmedCount),
+            registrationEnabled: regEnabled,
+            audiencePolicy: body.audiencePolicy || 'CAMPUS_MEMBERS',
+          };
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                registrationConfig: {
+                  enabled: regEnabled,
+                  capacity,
+                  waitlistEnabled: true,
+                  allowCancellation: true,
+                  audiencePolicy: body.audiencePolicy || 'CAMPUS_MEMBERS',
+                },
+                summary: currentSummary,
+                promotedCount: 0,
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/register' && method === 'POST') {
+          myReg = { _id: 'reg-self', status: 'CONFIRMED' };
+          currentSummary = {
+            ...currentSummary,
+            eligibleConfirmedCount: currentSummary.eligibleConfirmedCount + 1,
+            confirmedCount: currentSummary.confirmedCount + 1,
+            remainingCapacity: Math.max(0, capacity - (currentSummary.eligibleConfirmedCount + 1)),
+          };
+          rosterRows = [
+            {
+              _id: 'reg-self',
+              status: 'CONFIRMED',
+              registeredAt: '2026-10-02T09:00:00.000Z',
+              userId: { fullName: 'Ada Lovelace', email: 'ada@pcu.edu', department: 'Engineering' },
+            },
+            ...rosterRows,
+          ];
+          await route.fulfill({
+            status: 201,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                registration: myReg,
+                ticketCode: 'cr_tkt_e2epass9988',
+                summary: currentSummary,
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/registrations' && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                summary: currentSummary,
+                registrations: rosterRows,
+                pagination: { page: 1, totalPages: 1, total: rosterRows.length },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/waitlist' && method === 'GET') {
+          const wl = rosterRows.filter((r) => r.status === 'WAITLISTED');
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                summary: currentSummary,
+                registrations: wl,
+                pagination: { page: 1, totalPages: 1, total: wl.length },
+              },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/registrations/reg-self/attendance' && method === 'POST') {
+          rosterRows = rosterRows.map((r) =>
+            r._id === 'reg-self'
+              ? { ...r, status: 'ATTENDED', attendanceMarkedAt: '2026-10-02T10:00:00.000Z' }
+              : r
+          );
+          currentSummary = {
+            ...currentSummary,
+            confirmedCount: Math.max(0, currentSummary.confirmedCount - 1),
+            attendedCount: 1,
+            attendanceRate: 33.3,
+          };
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: { registration: rosterRows[0], summary: currentSummary },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/registrations/reg-wl-1/promote' && method === 'POST') {
+          rosterRows = rosterRows.map((r) =>
+            r._id === 'reg-wl-1' ? { ...r, status: 'CONFIRMED', promotedFromWaitlist: true } : r
+          );
+          currentSummary = {
+            ...currentSummary,
+            waitlistedCount: 0,
+            confirmedCount: currentSummary.confirmedCount + 1,
+            eligibleConfirmedCount: currentSummary.eligibleConfirmedCount + 1,
+          };
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: { registration: { _id: 'reg-wl-1', status: 'CONFIRMED' }, summary: currentSummary },
+            }),
+          });
+          return true;
+        }
+        if (pathname === '/api/v1/events/evt-1/report/export' && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'text/csv; charset=utf-8',
+            body: 'Full Name,Email,Registration Status\r\nAda Lovelace,ada@pcu.edu,ATTENDED',
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await page.goto('/clubs/club-1/events/evt-1');
+    await expect(page.getByText('Autonomous Drone Lab')).toBeVisible();
+
+    // 1. Organizer opens Registration Settings modal, enables & expands capacity
+    await page.getByRole('button', { name: /Registration Settings/i }).click();
+    await page.getByLabel(/Enable event registration/i).check();
+    await page.getByLabel(/Seat Capacity/i).fill('5');
+    await page.getByRole('button', { name: /Save Registration Settings/i }).click();
+
+    // 2. Attendee self-registers and receives single-use pass code
+    await page.getByRole('button', { name: /Register for Event/i }).click();
+    await expect(page.getByText('Your Status: CONFIRMED')).toBeVisible();
+    await expect(page.getByText('cr_tkt_e2epass9988')).toBeVisible();
+
+    // 3. Organizer opens Attendees tab, checks in attendee, promotes waitlist, and triggers CSV export
+    await page.getByRole('button', { name: /^Attendees$/i }).click();
+    await expect(page.getByText('Ada Lovelace').first()).toBeVisible();
+    await page.getByRole('button', { name: /^Check In$/i }).first().click();
+    await expect(page.getByRole('button', { name: /Revert Check-In/i })).toBeVisible();
+
+    await page.getByRole('button', { name: /^Waitlist/i }).click();
+    await expect(page.getByText('Grace Hopper')).toBeVisible();
+    await page.getByRole('button', { name: /Promote to Confirmed/i }).click();
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /Export CSV/i }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toContain('-attendance-report.csv');
+  });
 });

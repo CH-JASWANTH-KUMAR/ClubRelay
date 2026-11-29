@@ -158,11 +158,19 @@ export async function enqueueEmail({
   userId = null,
   maxAttempts = 5,
   nextAttemptAt = new Date(),
+  dedupeKey = undefined,
   session = null,
 }) {
   const normalizedRecipient = String(recipient || '').trim().toLowerCase();
   if (!normalizedRecipient) {
     throw new Error('Email recipient is required.');
+  }
+
+  if (dedupeKey) {
+    const existingQuery = EmailOutbox.findOne({ dedupeKey });
+    if (session) existingQuery.session(session);
+    const existing = await existingQuery.lean();
+    if (existing) return existing;
   }
 
   const renderedMeta = renderEmailTemplate(template, payload);
@@ -174,6 +182,7 @@ export async function enqueueEmail({
     userId,
     recipient: normalizedRecipient,
     template,
+    ...(dedupeKey ? { dedupeKey } : {}),
     subject: renderedMeta.subject,
     encryptedPayload,
     status: 'PENDING',
@@ -182,11 +191,18 @@ export async function enqueueEmail({
     nextAttemptAt,
   };
 
-  if (session) {
-    const [created] = await EmailOutbox.create([doc], { session });
-    return created;
+  try {
+    if (session) {
+      const [created] = await EmailOutbox.create([doc], { session });
+      return created;
+    }
+    return await EmailOutbox.create(doc);
+  } catch (err) {
+    if (dedupeKey && err?.code === 11000) {
+      return EmailOutbox.findOne({ dedupeKey });
+    }
+    throw err;
   }
-  return EmailOutbox.create(doc);
 }
 
 /**

@@ -201,6 +201,75 @@ export function renderEmailTemplate(template, payload = {}) {
       return { subject, html, text };
     }
 
+    case 'EVENT_REGISTRATION_CONFIRMED':
+    case 'EVENT_WAITLISTED':
+    case 'EVENT_WAITLIST_PROMOTED':
+    case 'EVENT_REGISTRATION_CANCELLED':
+    case 'EVENT_CANCELLED': {
+      const recipientName = payload.fullName || 'there';
+      const eventTitle = payload.eventTitle || 'ClubRelay Event';
+      const clubName = payload.clubName || 'Organization';
+      const clubId = payload.clubId || '';
+      const eventId = payload.eventId || '';
+      const eventUrl = clubId && eventId
+        ? buildClientUrl(`/clubs/${clubId}/events/${eventId}`)
+        : buildClientUrl('/my-work');
+      const startText = payload.startDate ? new Date(payload.startDate).toUTCString() : 'Schedule TBD';
+
+      const metaMap = {
+        EVENT_REGISTRATION_CONFIRMED: {
+          subject: `Registration confirmed: ${eventTitle}`,
+          heading: `You're registered for ${eventTitle}`,
+          summary: `Your seat for "${eventTitle}" (${clubName}) is confirmed for ${startText}. Open the event page to view your check-in pass or manage your RSVP.`,
+          cta: 'View Event Pass & Details',
+        },
+        EVENT_WAITLISTED: {
+          subject: `Waitlist update: ${eventTitle}`,
+          heading: `You are on the waitlist for ${eventTitle}`,
+          summary: `All current seats for "${eventTitle}" (${clubName}) are filled. You have been added to the FIFO waitlist and will be notified automatically if a spot opens.`,
+          cta: 'Check Registration Status',
+        },
+        EVENT_WAITLIST_PROMOTED: {
+          subject: `Seat confirmed from waitlist: ${eventTitle}`,
+          heading: `You've been promoted to Confirmed for ${eventTitle}`,
+          summary: `A spot opened for "${eventTitle}" (${clubName}) on ${startText}, and your waitlist registration has been automatically confirmed.`,
+          cta: 'View Your Confirmed Registration',
+        },
+        EVENT_REGISTRATION_CANCELLED: {
+          subject: `Registration cancelled: ${eventTitle}`,
+          heading: `Registration cancelled for ${eventTitle}`,
+          summary: `Your registration for "${eventTitle}" (${clubName}) has been cancelled cleanly.`,
+          cta: 'Open Event Page',
+        },
+        EVENT_CANCELLED: {
+          subject: `Event cancelled: ${eventTitle}`,
+          heading: `${eventTitle} has been cancelled`,
+          summary: `"${eventTitle}" hosted by ${clubName} has been cancelled or archived by the organizer.`,
+          cta: 'Open Event Details',
+        },
+      }[template];
+
+      const text = [
+        `Hi ${recipientName},`,
+        '',
+        metaMap.summary,
+        '',
+        `Details: ${eventUrl}`,
+      ].join('\n');
+
+      const html = wrapBrandedHtml({
+        heading: metaMap.heading,
+        previewText: metaMap.summary,
+        bodyHtml: `<p style="margin:0 0 12px;">Hi ${escapeHtml(recipientName)},</p>
+          <p style="margin:0 0 12px;">${escapeHtml(metaMap.summary)}</p>`,
+        ctaLabel: metaMap.cta,
+        ctaUrl: eventUrl,
+        footerNote: `Event notification for ${clubName} via ClubRelay.`,
+      });
+
+      return { subject: metaMap.subject, html, text };
+    }
+
     default:
       throw new Error(`Unsupported email template: ${template}`);
   }

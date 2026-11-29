@@ -17,6 +17,7 @@ import {
   Event,
   EventTask,
   EventTemplate,
+  EventRegistration,
   Approval,
   KnowledgeItem,
   KnowledgeRevision,
@@ -177,6 +178,16 @@ export async function cleanDemoData({
   });
   const demoEventTaskIds = demoEventTasks.map((t) => t._id);
 
+  const demoEventRegistrations = await EventRegistration.find({
+    $or: [
+      { campusId: { $in: demoCampusIds } },
+      { clubId: { $in: demoClubIds } },
+      { eventId: { $in: demoEventIds } },
+      { userId: { $in: demoUserIds } },
+    ],
+  });
+  const demoEventRegistrationIds = demoEventRegistrations.map((r) => r._id);
+
   const demoTemplates = await EventTemplate.find({ clubId: { $in: demoClubIds } });
   const demoTemplateIds = demoTemplates.map((t) => t._id);
 
@@ -261,6 +272,7 @@ export async function cleanDemoData({
     { name: 'ClubJoinRequests', count: demoJoinRequests.length, sample: sampleFormat(demoJoinRequests) },
     { name: 'Events', count: demoEvents.length, sample: sampleFormat(demoEvents) },
     { name: 'EventTasks', count: demoEventTasks.length, sample: sampleFormat(demoEventTasks) },
+    { name: 'EventRegistrations', count: demoEventRegistrations.length, sample: sampleFormat(demoEventRegistrations) },
     { name: 'EventTemplates', count: demoTemplates.length, sample: sampleFormat(demoTemplates) },
     { name: 'Approvals', count: demoApprovals.length, sample: sampleFormat(demoApprovals) },
     { name: 'KnowledgeItems', count: demoKnowledge.length, sample: sampleFormat(demoKnowledge) },
@@ -313,6 +325,7 @@ export async function cleanDemoData({
       await KnowledgeItem.deleteMany({ _id: { $in: demoKnowledgeIds } }, { session });
       await Approval.deleteMany({ _id: { $in: demoApprovalIds } }, { session });
       await EventTemplate.deleteMany({ _id: { $in: demoTemplateIds } }, { session });
+      await EventRegistration.deleteMany({ _id: { $in: demoEventRegistrationIds } }, { session });
       await EventTask.deleteMany({ _id: { $in: demoEventTaskIds } }, { session });
       await Event.deleteMany({ _id: { $in: demoEventIds } }, { session });
       await ClubPositionAssignment.deleteMany({ _id: { $in: demoPositionAssignmentIds } }, { session });

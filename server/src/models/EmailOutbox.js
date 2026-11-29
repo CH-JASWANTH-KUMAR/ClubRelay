@@ -44,9 +44,18 @@ const emailOutboxSchema = new mongoose.Schema(
         'CLUB_INVITATION',
         'INVITATION_REMINDER',
         'SECURITY_ALERT',
+        'EVENT_REGISTRATION_CONFIRMED',
+        'EVENT_WAITLISTED',
+        'EVENT_WAITLIST_PROMOTED',
+        'EVENT_REGISTRATION_CANCELLED',
+        'EVENT_CANCELLED',
       ],
       required: true,
       index: true,
+    },
+    dedupeKey: {
+      type: String,
+      default: undefined,
     },
     subject: {
       type: String,
@@ -116,6 +125,7 @@ const emailOutboxSchema = new mongoose.Schema(
 
 emailOutboxSchema.index({ status: 1, nextAttemptAt: 1 });
 emailOutboxSchema.index({ processingLockedAt: 1, status: 1 });
+emailOutboxSchema.index({ dedupeKey: 1 }, { unique: true, sparse: true });
 
 export const EmailOutbox = mongoose.model('EmailOutbox', emailOutboxSchema);
 

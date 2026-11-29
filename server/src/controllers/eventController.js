@@ -3,10 +3,16 @@ import {
   Event,
   EventTask,
   EventTemplate,
+  EventRegistration,
   Approval,
   Notification,
   AuditLog,
 } from '../models/index.js';
+import {
+  evaluateEventAudienceEligibility,
+  getEventRegistrationSummary,
+  notifyRegistrantsOfEventCancellation,
+} from '../services/eventOperationsService.js';
 import { resolveClubAccess, resolveClubActiveTerm } from '../services/rbacService.js';
 import { markParentAttachmentsDeletePending } from '../services/attachmentCleanupService.js';
 import { withSerializableTransaction } from '../services/membershipService.js';
@@ -185,7 +191,22 @@ export async function getEvent(req, res, next) {
       allowAssignedFaculty: true,
     });
 
-    if (!access.allowed || !access.capabilities.has('events.view')) {
+    const canViewAsClubMember = access.allowed && access.capabilities.has('events.view');
+    let canViewAsAudience = false;
+
+    if (!canViewAsClubMember && event.registrationConfig?.enabled) {
+      const eligibility = await evaluateEventAudienceEligibility(req.user, event, club);
+      const existingReg = await EventRegistration.exists({
+        eventId: event._id,
+        clubId: club._id,
+        userId: req.user._id,
+      });
+      if (eligibility.eligible || Boolean(existingReg)) {
+        canViewAsAudience = true;
+      }
+    }
+
+    if (!canViewAsClubMember && !canViewAsAudience) {
       return res.status(403).json({
         success: false,
         error: {
@@ -195,13 +216,26 @@ export async function getEvent(req, res, next) {
       });
     }
 
-    const [tasks, approvals] = await Promise.all([
-      EventTask.find({ eventId: event._id })
-        .populate('assigneeId', 'fullName email avatarUrl')
-        .sort({ dueDate: 1 }),
-      Approval.find({ eventId: event._id })
-        .populate('reviewerId', 'fullName email avatarUrl')
-        .sort({ decidedAt: -1 }),
+    const [tasks, approvals, registrationSummary, myRegistration] = await Promise.all([
+      canViewAsClubMember
+        ? EventTask.find({ eventId: event._id })
+            .populate('assigneeId', 'fullName email avatarUrl')
+            .sort({ dueDate: 1 })
+        : Promise.resolve([]),
+      canViewAsClubMember
+        ? Approval.find({ eventId: event._id })
+            .populate('reviewerId', 'fullName email avatarUrl')
+            .sort({ decidedAt: -1 })
+        : Promise.resolve([]),
+      getEventRegistrationSummary(event),
+      EventRegistration.findOne({
+        eventId: event._id,
+        clubId: club._id,
+        userId: req.user._id,
+        isActiveRegistration: true,
+      })
+        .select('-ticketDigest')
+        .lean(),
     ]);
 
     return res.json({
@@ -210,6 +244,8 @@ export async function getEvent(req, res, next) {
         event,
         tasks,
         approvals,
+        registrationSummary,
+        myRegistration: myRegistration || null,
       },
     });
   } catch (err) {
@@ -266,6 +302,7 @@ export async function updateEvent(req, res, next) {
       });
     }
 
+    const previousStatus = event.status;
     // State Transition System
     if (data.status && data.status !== event.status) {
       const current = event.status;
@@ -331,6 +368,14 @@ export async function updateEvent(req, res, next) {
     if (data.tags !== undefined) event.tags = data.tags;
 
     await event.save();
+
+    if (previousStatus !== 'ARCHIVED' && event.status === 'ARCHIVED') {
+      try {
+        await notifyRegistrantsOfEventCancellation(event);
+      } catch (commErr) {
+        console.error('[Event Cancellation Comms] Non-fatal dispatch error:', commErr);
+      }
+    }
 
     const clubCampusId = access.club?.campusId || null;
     await AuditLog.create({
