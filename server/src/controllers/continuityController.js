@@ -211,7 +211,12 @@ export async function getPositionHandoverCompleteness(req, res, next) {
 
     let filtered = report.positions;
     if (status && status !== 'ALL') {
-      filtered = filtered.filter((p) => p.handoverStatus === String(status).toUpperCase());
+      const targetStatus = String(status).toUpperCase();
+      filtered = filtered.filter(
+        (p) =>
+          (p.handover?.status || 'NOT_STARTED').toUpperCase() === targetStatus ||
+          String(p.transitionState || '').toUpperCase() === targetStatus
+      );
     }
 
     const total = filtered.length;
@@ -402,7 +407,7 @@ export async function getHandoverRolloverPlan(req, res, next) {
       req.isWorkspaceOwner ||
       req.userCapabilities?.has('handover.manage_all') ||
       req.userCapabilities?.has('handover.approve') ||
-      req.userCapabilities?.has('tasks.assign');
+      req.userCapabilities?.has('tasks.manage');
 
     if (!isParticipant && !canManage) {
       return res.status(403).json({

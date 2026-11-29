@@ -64,10 +64,11 @@ export function Directory() {
     linkedPositionId: '',
   });
 
+  const isCampusAdmin = auth?.user?.campusRole === 'CAMPUS_ADMIN';
   const canCreateContact =
-    !auth?.user || Boolean(auth.hasClubCapability?.('contacts.create', clubId));
+    !auth?.user || (!isCampusAdmin && Boolean(auth.hasClubCapability?.('contacts.create', clubId)));
   const canEditContact =
-    !auth?.user || Boolean(auth.hasClubCapability?.('contacts.edit', clubId));
+    !auth?.user || (!isCampusAdmin && Boolean(auth.hasClubCapability?.('contacts.edit', clubId)));
 
   const cardsRef = useAnimeScope(
     ({ root, animate }) => {

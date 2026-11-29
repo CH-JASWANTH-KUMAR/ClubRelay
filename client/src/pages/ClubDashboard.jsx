@@ -36,6 +36,7 @@ export function ClubDashboard() {
   const [events, setEvents] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [readiness, setReadiness] = useState(null);
+  const [readinessError, setReadinessError] = useState('');
   const [continuityAlerts, setContinuityAlerts] = useState([]);
   const [alertSummary, setAlertSummary] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -76,10 +77,18 @@ export function ClubDashboard() {
           setTasks(json.data?.tasks || []);
         }
 
+        let capturedReadinessError = '';
         const [readinessJson, alertsJson] = await Promise.all([
-          apiClient.get(`/api/v1/clubs/${clubId}/continuity/readiness`).catch(() => null),
+          apiClient.get(`/api/v1/clubs/${clubId}/continuity/readiness`).catch((err) => {
+            if (err?.status && err.status !== 403 && err.status !== 404) {
+              capturedReadinessError =
+                err?.message || 'Unable to load continuity readiness metrics.';
+            }
+            return null;
+          }),
           apiClient.get(`/api/v1/clubs/${clubId}/continuity/alerts?limit=6`).catch(() => null),
         ]);
+        setReadinessError(capturedReadinessError);
         setReadiness(readinessJson?.data || null);
         setContinuityAlerts(Array.isArray(alertsJson?.data?.alerts) ? alertsJson.data.alerts : []);
         setAlertSummary(alertsJson?.data?.summary || null);
@@ -223,6 +232,17 @@ export function ClubDashboard() {
       </Card>
 
       {/* Continuity Intelligence & Transition Readiness */}
+      {readinessError && !readiness && (
+        <Card role="alert" className="dash-widget border-coral-200 bg-coral-50/40 p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-coral-800">
+            <AlertTriangle className="w-4 h-4 text-coral-600 flex-shrink-0" />
+            <span>{readinessError}</span>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+            Reload
+          </Button>
+        </Card>
+      )}
       {readiness && (
         <Card className="dash-widget border-border bg-surface">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border mb-4">

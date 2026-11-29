@@ -47,8 +47,17 @@ const SECTIONS = [
 
 export function HandoverCenter() {
   const { clubId } = useParams();
-  const { user } = useAuth();
+  const { user, hasClubCapability } = useAuth();
   const { addToast } = useToast();
+
+  const isCampusAdmin = user?.campusRole === 'CAMPUS_ADMIN';
+  const canManageOperationalDossier =
+    !isCampusAdmin &&
+    user?.campusRole !== 'FACULTY_COORDINATOR' &&
+    (typeof hasClubCapability !== 'function' ||
+      hasClubCapability('handover.manage_own', clubId) ||
+      hasClubCapability('handover.manage_all', clubId) ||
+      hasClubCapability('handover.approve', clubId));
 
   const [handovers, setHandovers] = useState([]);
   const [pagination, setPagination] = useState(null);
@@ -170,6 +179,8 @@ export function HandoverCenter() {
         setAccessDenied(false);
         const h = json?.data?.handover;
         setActiveHandover(h);
+        setRolloverPlan(null);
+        setRolloverDecisions({});
         setIsAdvisoryView(
           user?.campusRole === 'FACULTY_COORDINATOR' &&
             !h?.reviewNotes &&
@@ -388,16 +399,25 @@ export function HandoverCenter() {
 
   const handleCompleteTransition = async () => {
     if (!activeHandover?._id || completingTransition) return;
+    const rawDecisions = Object.values(rolloverDecisions || {}).filter((d) => d && d.taskId && d.action);
+    const missingManualTarget = rawDecisions.find(
+      (d) => d.action === 'REASSIGN_MANUAL' && !d.targetUserId
+    );
+    if (missingManualTarget) {
+      const msg = 'Please select a target active club member for every manually reassigned task.';
+      setCompleteError(msg);
+      addToast(msg, 'error');
+      return;
+    }
+
     try {
       setCompletingTransition(true);
       setCompleteError('');
-      const decisionArray = Object.values(rolloverDecisions || {})
-        .filter((d) => d && d.taskId && d.action)
-        .map((d) => ({
-          taskId: d.taskId,
-          action: d.action,
-          ...(d.action === 'REASSIGN_MANUAL' && d.targetUserId ? { targetUserId: d.targetUserId } : {}),
-        }));
+      const decisionArray = rawDecisions.map((d) => ({
+        taskId: d.taskId,
+        action: d.action,
+        ...(d.action === 'REASSIGN_MANUAL' && d.targetUserId ? { targetUserId: d.targetUserId } : {}),
+      }));
 
       const json = await apiClient.post(
         `/api/v1/clubs/${clubId}/handovers/${activeHandover._id}/complete`,
@@ -549,9 +569,11 @@ export function HandoverCenter() {
             >
               Position Tracker
             </Button>
-            <Button size="sm" variant="outline" onClick={() => handleOpenDossierModal()}>
-              <Sparkles className="w-3.5 h-3.5" /> Generate Outgoing Dossier
-            </Button>
+            {canManageOperationalDossier && !isAdvisoryView && (
+              <Button size="sm" variant="outline" onClick={() => handleOpenDossierModal()}>
+                <Sparkles className="w-3.5 h-3.5" /> Generate Outgoing Dossier
+              </Button>
+            )}
             <Button size="sm" onClick={() => setShowInitiateModal(true)}>
               <ArrowRightLeft className="w-3.5 h-3.5" /> Initiate Transition
             </Button>
@@ -796,13 +818,15 @@ export function HandoverCenter() {
                     >
                       <UserCheck className="w-3.5 h-3.5" /> Sign-Off
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => fetchRolloverPlan(activeHandover._id)}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" /> Task Rollover
-                    </Button>
+                    {canManageOperationalDossier && !isAdvisoryView && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => fetchRolloverPlan(activeHandover._id)}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Task Rollover
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="primary"

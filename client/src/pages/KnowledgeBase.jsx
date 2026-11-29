@@ -87,16 +87,18 @@ export function KnowledgeBase() {
     reviewIntervalDays: 180,
   });
 
+  const isCampusAdmin = auth?.user?.campusRole === 'CAMPUS_ADMIN';
   const canCreateKnowledge =
-    !auth?.user || Boolean(auth.hasClubCapability?.('knowledge.create', clubId));
+    !auth?.user ||
+    (!isCampusAdmin && Boolean(auth.hasClubCapability?.('knowledge.create', clubId)));
   const canEditKnowledge =
     !auth?.user ||
-    Boolean(auth.hasClubCapability?.('knowledge.edit', clubId)) ||
-    Boolean(auth.hasClubCapability?.('knowledge.create', clubId));
+    (!isCampusAdmin && Boolean(auth.hasClubCapability?.('knowledge.edit', clubId)));
   const canDeleteAttachments =
     !auth?.user ||
-    Boolean(auth.hasClubCapability?.('knowledge.delete', clubId)) ||
-    Boolean(auth.hasClubCapability?.('knowledge.edit', clubId));
+    (!isCampusAdmin &&
+      (Boolean(auth.hasClubCapability?.('knowledge.delete', clubId)) ||
+        Boolean(auth.hasClubCapability?.('knowledge.edit', clubId))));
 
   const listRef = useAnimeScope(
     ({ root, animate }) => {

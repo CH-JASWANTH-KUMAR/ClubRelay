@@ -72,7 +72,7 @@ router.post(
 router.get(
   '/clubs/:clubId/handovers/:handoverId/rollover-plan',
   requireClubPermission(
-    ['handover.view', 'handover.manage_own', 'handover.manage_all', 'handover.approve', 'tasks.assign'],
+    ['handover.view', 'handover.manage_own', 'handover.manage_all', 'handover.approve', 'tasks.manage'],
     {
       allowCampusAdmin: false,
       allowAssignedFaculty: false,

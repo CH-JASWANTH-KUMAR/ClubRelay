@@ -91,15 +91,17 @@ export async function resolveClubTargetTerm(club, requestedTermId = null) {
   return typeof active?.toObject === 'function' ? active.toObject() : active;
 }
 
-export async function getActiveMemberUserSet(clubId) {
+export async function getActiveMemberUserSet(clubId, { session = null } = {}) {
   const [customMembers, legacyMembers] = await Promise.all([
     ClubMembership.find({ clubId })
       .populate('userId', '_id isActive')
       .select('userId status')
+      .session(session || null)
       .lean(),
     Membership.find({ clubId, status: 'ACTIVE' })
       .populate('userId', '_id isActive')
       .select('userId status')
+      .session(session || null)
       .lean(),
   ]);
 
@@ -1031,9 +1033,9 @@ export async function generateOutgoingDossierPreview(
       err.code = 'INVALID_POSITION';
       throw err;
     }
-    verifiedPosition = await ClubPosition.findOne({ _id: positionId, clubId: club._id }).lean();
+    verifiedPosition = await ClubPosition.findOne({ _id: positionId, clubId: club._id, isActive: true }).lean();
     if (!verifiedPosition) {
-      const err = new Error('Position does not belong to this organization.');
+      const err = new Error('Position does not exist, is inactive, or does not belong to this organization.');
       err.statusCode = 404;
       err.code = 'POSITION_NOT_FOUND';
       throw err;
@@ -1504,16 +1506,22 @@ export async function buildTaskRolloverPlan(club, handover, { session = null, no
     .sort({ dueDate: 1, _id: 1 })
     .lean();
 
-  const { activeIds } = await getActiveMemberUserSet(club._id);
+  const { activeIds } = await getActiveMemberUserSet(club._id, { session });
   const positionSuccessorMap = new Map();
 
-  // Handover directly provides incoming holder for handover.positionId when active
-  if (handoverPosId && incomingId && activeIds.has(incomingId)) {
-    const incomingUser = await User.findOne({ _id: incomingId, isActive: true })
-      .select('_id fullName')
-      .session(session || null)
-      .lean();
-    if (incomingUser) {
+  // Verify handover position belongs strictly to this club and is active before trusting it
+  if (handoverPosId && incomingId && activeIds.has(incomingId) && incomingId !== outgoingId) {
+    const [activeHandoverPos, incomingUser] = await Promise.all([
+      ClubPosition.findOne({ _id: handoverPosId, clubId: club._id, isActive: true })
+        .select('_id')
+        .session(session || null)
+        .lean(),
+      User.findOne({ _id: incomingId, isActive: true })
+        .select('_id fullName')
+        .session(session || null)
+        .lean(),
+    ]);
+    if (activeHandoverPos && incomingUser) {
       positionSuccessorMap.set(handoverPosId, incomingUser);
     }
   }
@@ -1620,6 +1628,179 @@ export async function buildTaskRolloverPlan(club, handover, { session = null, no
   };
 }
 
+async function executeExplicitTaskDecision({
+  club,
+  handover,
+  entry,
+  decision,
+  actorUserId,
+  activeIds,
+  session,
+  now,
+}) {
+  const prevId = entry.currentAssignee?._id || null;
+
+  if (decision.action === 'REASSIGN_MANUAL') {
+    const targetUserId = decision.targetUserId;
+    if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId) || !activeIds.has(String(targetUserId))) {
+      const err = new Error('Manual rollover target must be an active member of this organization.');
+      err.statusCode = 400;
+      err.code = 'INVALID_ROLLOVER_TARGET';
+      throw err;
+    }
+
+    const activeTargetUser = await User.exists({ _id: targetUserId, isActive: true }).session(session);
+    if (!activeTargetUser) {
+      const err = new Error('Manual rollover target account is inactive.');
+      err.statusCode = 400;
+      err.code = 'INVALID_ROLLOVER_TARGET';
+      throw err;
+    }
+
+    const updated = await EventTask.findOneAndUpdate(
+      {
+        _id: entry.taskId,
+        clubId: club._id,
+        status: { $ne: 'DONE' },
+        'rolloverMetadata.lastRolloverHandoverId': { $ne: handover._id },
+      },
+      {
+        $set: {
+          assigneeId: targetUserId,
+          rolloverMetadata: {
+            lastRolloverHandoverId: handover._id,
+            rolledOverAt: now,
+            rolledOverFromUserId: prevId,
+            rolledOverToUserId: targetUserId,
+            positionId: entry.position?._id || null,
+          },
+        },
+        $push: {
+          assignmentHistory: {
+            previousAssigneeId: prevId,
+            newAssigneeId: targetUserId,
+            changedById: actorUserId,
+            handoverId: handover._id,
+            reason: 'Manual rollover decision at handover completion',
+            changedAt: now,
+          },
+        },
+      },
+      { new: true, session }
+    );
+
+    if (updated) {
+      await Notification.create(
+        [
+          {
+            campusId: club.campusId || null,
+            userId: targetUserId,
+            title: 'Task Reassigned via Handover',
+            message: `Task "${updated.title}" was assigned to you during leadership handover.`,
+            type: 'TASK',
+            link: `/clubs/${club._id}/events/${updated.eventId}`,
+          },
+        ],
+        { session }
+      );
+      return {
+        taskId: updated._id,
+        action: 'REASSIGN_MANUAL',
+        previousAssigneeId: prevId,
+        newAssigneeId: targetUserId,
+        statusPreserved: updated.status,
+      };
+    }
+    return null;
+  }
+
+  if (decision.action === 'UNASSIGN') {
+    const updated = await EventTask.findOneAndUpdate(
+      {
+        _id: entry.taskId,
+        clubId: club._id,
+        status: { $ne: 'DONE' },
+        'rolloverMetadata.lastRolloverHandoverId': { $ne: handover._id },
+      },
+      {
+        $set: {
+          assigneeId: null,
+          rolloverMetadata: {
+            lastRolloverHandoverId: handover._id,
+            rolledOverAt: now,
+            rolledOverFromUserId: prevId,
+            rolledOverToUserId: null,
+            positionId: entry.position?._id || null,
+          },
+        },
+        $push: {
+          assignmentHistory: {
+            previousAssigneeId: prevId,
+            newAssigneeId: null,
+            changedById: actorUserId,
+            handoverId: handover._id,
+            reason: 'Unassigned cleanly during handover completion',
+            changedAt: now,
+          },
+        },
+      },
+      { new: true, session }
+    );
+
+    return updated
+      ? {
+          taskId: updated._id,
+          action: 'UNASSIGN',
+          previousAssigneeId: prevId,
+          newAssigneeId: null,
+          statusPreserved: updated.status,
+        }
+      : null;
+  }
+
+  // KEEP_OPEN: record attributable handover review metadata without changing assignee or status
+  const updated = await EventTask.findOneAndUpdate(
+    {
+      _id: entry.taskId,
+      clubId: club._id,
+      status: { $ne: 'DONE' },
+      'rolloverMetadata.lastRolloverHandoverId': { $ne: handover._id },
+    },
+    {
+      $set: {
+        rolloverMetadata: {
+          lastRolloverHandoverId: handover._id,
+          rolledOverAt: now,
+          rolledOverFromUserId: prevId,
+          rolledOverToUserId: prevId,
+          positionId: entry.position?._id || null,
+        },
+      },
+      $push: {
+        assignmentHistory: {
+          previousAssigneeId: prevId,
+          newAssigneeId: prevId,
+          changedById: actorUserId,
+          handoverId: handover._id,
+          reason: 'Kept open on existing assignee per explicit executive decision',
+          changedAt: now,
+        },
+      },
+    },
+    { new: true, session }
+  );
+
+  return updated
+    ? {
+        taskId: updated._id,
+        action: 'KEEP_OPEN',
+        previousAssigneeId: prevId,
+        newAssigneeId: prevId,
+        statusPreserved: updated.status,
+      }
+    : null;
+}
+
 /**
  * Execute transactional open-task rollover inside completeHandover MongoDB session.
  */
@@ -1628,20 +1809,36 @@ export async function applyTransactionalTaskRollover({
   handover,
   actorUserId,
   decisions = [],
-  allowUnresolvedTasks = false,
   session,
   now = new Date(),
 }) {
   const plan = await buildTaskRolloverPlan(club, handover, { session, now });
-  const decisionMap = new Map(
-    (decisions || []).map((d) => [String(d.taskId), d])
-  );
+  const eligibleEntries = [...plan.autoReassign, ...plan.manualRequired];
+  const eligibleByTaskId = new Map(eligibleEntries.map((e) => [String(e.taskId), e]));
+
+  const decisionMap = new Map();
+  for (const d of decisions || []) {
+    const tid = String(d?.taskId || '');
+    if (!mongoose.Types.ObjectId.isValid(tid) || !eligibleByTaskId.has(tid)) {
+      const err = new Error('Rollover decision references a task that is closed or outside this handover scope.');
+      err.statusCode = 400;
+      err.code = 'INVALID_ROLLOVER_DECISION';
+      throw err;
+    }
+    if (decisionMap.has(tid)) {
+      const err = new Error('Duplicate rollover decision submitted for the same task.');
+      err.statusCode = 400;
+      err.code = 'DUPLICATE_ROLLOVER_DECISION';
+      throw err;
+    }
+    decisionMap.set(tid, d);
+  }
 
   const unresolvedWithoutDecision = plan.manualRequired.filter(
     (t) => !decisionMap.has(String(t.taskId))
   );
 
-  if (unresolvedWithoutDecision.length > 0 && !allowUnresolvedTasks) {
+  if (unresolvedWithoutDecision.length > 0) {
     const err = new Error(
       `${unresolvedWithoutDecision.length} open task(s) lack a verified position successor and require an explicit rollover decision.`
     );
@@ -1651,20 +1848,49 @@ export async function applyTransactionalTaskRollover({
     throw err;
   }
 
-  const { activeIds } = await getActiveMemberUserSet(club._id);
+  const { activeIds } = await getActiveMemberUserSet(club._id, { session });
   const reassignedResults = [];
   const manualDecisionResults = [];
 
-  // 1. Safe automatic transfers
+  // 1. Safe automatic transfers (with DB-verified active ClubPositionAssignment in target term)
   for (const entry of plan.autoReassign) {
     const customDecision = decisionMap.get(String(entry.taskId));
-    if (customDecision && customDecision.action === 'KEEP_OPEN') {
-      manualDecisionResults.push({ taskId: entry.taskId, action: 'KEEP_OPEN' });
+    if (customDecision) {
+      const decided = await executeExplicitTaskDecision({
+        club,
+        handover,
+        entry,
+        decision: customDecision,
+        actorUserId,
+        activeIds,
+        session,
+        now,
+      });
+      if (decided) manualDecisionResults.push(decided);
       continue;
     }
 
     const targetId = entry.targetAssignee._id;
     const prevId = entry.currentAssignee?._id || null;
+
+    // Verify inside the active transaction that targetId holds an active position assignment for this club, position & toTermId
+    const verifiedAssignment = await ClubPositionAssignment.exists({
+      clubId: club._id,
+      userId: targetId,
+      positionId: entry.position._id,
+      academicTermId: handover.toTermId,
+      status: 'ACTIVE',
+      $or: [{ effectiveTo: null }, { effectiveTo: { $gt: now } }],
+    }).session(session);
+
+    if (!verifiedAssignment || !activeIds.has(String(targetId))) {
+      const err = new Error(
+        `Automatic rollover aborted: target successor for "${entry.title}" lacks a verified active position assignment in the transition term.`
+      );
+      err.statusCode = 409;
+      err.code = 'INVALID_ROLLOVER_SUCCESSOR';
+      throw err;
+    }
 
     const updated = await EventTask.findOneAndUpdate(
       {
@@ -1726,101 +1952,17 @@ export async function applyTransactionalTaskRollover({
   // 2. Explicit manual decisions for unresolved open tasks
   for (const entry of plan.manualRequired) {
     const decision = decisionMap.get(String(entry.taskId));
-    if (!decision) {
-      manualDecisionResults.push({ taskId: entry.taskId, action: 'KEPT_OPEN_UNRESOLVED' });
-      continue;
-    }
-
-    if (decision.action === 'REASSIGN_MANUAL') {
-      const targetUserId = decision.targetUserId;
-      if (!targetUserId || !activeIds.has(String(targetUserId))) {
-        const err = new Error('Manual rollover target must be an active member of this organization.');
-        err.statusCode = 400;
-        err.code = 'INVALID_ROLLOVER_TARGET';
-        throw err;
-      }
-
-      const prevId = entry.currentAssignee?._id || null;
-      const updated = await EventTask.findOneAndUpdate(
-        {
-          _id: entry.taskId,
-          clubId: club._id,
-          status: { $ne: 'DONE' },
-          'rolloverMetadata.lastRolloverHandoverId': { $ne: handover._id },
-        },
-        {
-          $set: {
-            assigneeId: targetUserId,
-            rolloverMetadata: {
-              lastRolloverHandoverId: handover._id,
-              rolledOverAt: now,
-              rolledOverFromUserId: prevId,
-              rolledOverToUserId: targetUserId,
-              positionId: entry.position?._id || null,
-            },
-          },
-          $push: {
-            assignmentHistory: {
-              previousAssigneeId: prevId,
-              newAssigneeId: targetUserId,
-              changedById: actorUserId,
-              handoverId: handover._id,
-              reason: 'Manual rollover decision at handover completion',
-              changedAt: now,
-            },
-          },
-        },
-        { new: true, session }
-      );
-
-      if (updated) {
-        manualDecisionResults.push({
-          taskId: updated._id,
-          action: 'REASSIGN_MANUAL',
-          newAssigneeId: targetUserId,
-          statusPreserved: updated.status,
-        });
-      }
-    } else if (decision.action === 'UNASSIGN') {
-      const prevId = entry.currentAssignee?._id || null;
-      const updated = await EventTask.findOneAndUpdate(
-        {
-          _id: entry.taskId,
-          clubId: club._id,
-          status: { $ne: 'DONE' },
-          'rolloverMetadata.lastRolloverHandoverId': { $ne: handover._id },
-        },
-        {
-          $set: {
-            assigneeId: null,
-            rolloverMetadata: {
-              lastRolloverHandoverId: handover._id,
-              rolledOverAt: now,
-              rolledOverFromUserId: prevId,
-              rolledOverToUserId: null,
-              positionId: entry.position?._id || null,
-            },
-          },
-          $push: {
-            assignmentHistory: {
-              previousAssigneeId: prevId,
-              newAssigneeId: null,
-              changedById: actorUserId,
-              handoverId: handover._id,
-              reason: 'Unassigned cleanly during handover completion',
-              changedAt: now,
-            },
-          },
-        },
-        { new: true, session }
-      );
-
-      if (updated) {
-        manualDecisionResults.push({ taskId: updated._id, action: 'UNASSIGN' });
-      }
-    } else {
-      manualDecisionResults.push({ taskId: entry.taskId, action: 'KEEP_OPEN' });
-    }
+    const decided = await executeExplicitTaskDecision({
+      club,
+      handover,
+      entry,
+      decision,
+      actorUserId,
+      activeIds,
+      session,
+      now,
+    });
+    if (decided) manualDecisionResults.push(decided);
   }
 
   if (reassignedResults.length > 0 || manualDecisionResults.length > 0) {
@@ -1837,6 +1979,11 @@ export async function applyTransactionalTaskRollover({
             autoReassignedCount: reassignedResults.length,
             manualHandledCount: manualDecisionResults.length,
             reassignedTaskIds: reassignedResults.map((r) => String(r.taskId)),
+            decisions: manualDecisionResults.map((d) => ({
+              taskId: String(d.taskId),
+              action: d.action,
+              newAssigneeId: d.newAssigneeId ? String(d.newAssigneeId) : null,
+            })),
           },
         },
       ],

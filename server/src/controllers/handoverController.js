@@ -123,7 +123,6 @@ const completeHandoverSchema = z
           .strict()
       )
       .optional(),
-    allowUnresolvedTasks: z.boolean().optional(),
   })
   .strict();
 
@@ -909,6 +908,35 @@ export async function completeHandover(req, res, next) {
       // Custom Position Handover Transition
       if (handover.positionId) {
         const now = new Date();
+        if (String(handover.outgoingLeaderId) === String(handover.incomingLeaderId)) {
+          await session.abortTransaction();
+          await session.endSession();
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_HANDOVER_PARTICIPANTS',
+              message: 'Outgoing and incoming position holders must be distinct users.',
+            },
+          });
+        }
+
+        const activePosition = await ClubPosition.findOne({
+          _id: handover.positionId,
+          clubId: handover.clubId,
+          isActive: true,
+        }).session(session);
+        if (!activePosition) {
+          await session.abortTransaction();
+          await session.endSession();
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_POSITION',
+              message: 'Target position is inactive or does not belong to this organization.',
+            },
+          });
+        }
+
         await ClubPositionAssignment.updateOne(
           {
             clubId: handover.clubId,
@@ -927,13 +955,21 @@ export async function completeHandover(req, res, next) {
           { session }
         );
 
-        const incomingMem = await ClubMembership.findOne({
-          clubId: handover.clubId,
-          userId: handover.incomingLeaderId,
-          status: 'ACTIVE',
-        }).session(session);
+        const [incomingMem, incomingActiveUser] = await Promise.all([
+          ClubMembership.findOne({
+            clubId: handover.clubId,
+            userId: handover.incomingLeaderId,
+            status: 'ACTIVE',
+          }).session(session),
+          User.findOne({
+            _id: handover.incomingLeaderId,
+            isActive: true,
+          })
+            .select('_id')
+            .session(session),
+        ]);
 
-        if (!incomingMem) {
+        if (!incomingMem || !incomingActiveUser) {
           await session.abortTransaction();
           await session.endSession();
           return res.status(400).json({
@@ -949,12 +985,14 @@ export async function completeHandover(req, res, next) {
           clubId: handover.clubId,
           userId: handover.incomingLeaderId,
           positionId: handover.positionId,
+          academicTermId: handover.toTermId,
           status: 'ACTIVE',
+          $or: [{ effectiveTo: null }, { effectiveTo: { $gt: now } }],
         }).session(session);
 
         if (!existingIncomingPos) {
           const posDoc = await ClubPosition.findOneAndUpdate(
-            { _id: handover.positionId, clubId: handover.clubId },
+            { _id: handover.positionId, clubId: handover.clubId, isActive: true },
             { $inc: { __v: 1 } },
             { new: true, session }
           );
@@ -1013,7 +1051,6 @@ export async function completeHandover(req, res, next) {
           handover: updatedHandover,
           actorUserId: req.user._id,
           decisions: completionOptions.rolloverDecisions || [],
-          allowUnresolvedTasks: Boolean(completionOptions.allowUnresolvedTasks),
           session,
         });
 
@@ -1036,6 +1073,7 @@ export async function completeHandover(req, res, next) {
                 rolloverSummary: {
                   autoReassignedCount: rolloverSummary.autoReassignedCount,
                   manualHandledCount: rolloverSummary.manualDecisions?.length || 0,
+                  decisions: rolloverSummary.manualDecisions || [],
                 },
               },
             },
@@ -1170,7 +1208,6 @@ export async function completeHandover(req, res, next) {
         handover: updatedHandover,
         actorUserId: req.user._id,
         decisions: completionOptions.rolloverDecisions || [],
-        allowUnresolvedTasks: Boolean(completionOptions.allowUnresolvedTasks),
         session,
       });
 
@@ -1197,6 +1234,7 @@ export async function completeHandover(req, res, next) {
               rolloverSummary: {
                 autoReassignedCount: rolloverSummary.autoReassignedCount,
                 manualHandledCount: rolloverSummary.manualDecisions?.length || 0,
+                decisions: rolloverSummary.manualDecisions || [],
               },
             },
           },

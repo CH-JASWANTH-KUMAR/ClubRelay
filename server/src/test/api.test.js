@@ -8,6 +8,7 @@ import {
   User,
   Club,
   Event,
+  EventTask,
   Handover,
   Membership,
   Campus,
@@ -1369,10 +1370,21 @@ describe('ClubRelay Production Engineering Hardening Test Suite', () => {
           acknowledgedAt: new Date(),
         });
 
+        const davidOpenTasks = await EventTask.find({
+          clubId: gdgClubId,
+          assigneeId: davidUser._id,
+          status: { $ne: 'DONE' },
+        });
+
         const res = await request(app)
           .post(`/api/v1/clubs/${gdgClubId}/handovers/${secretaryHandover._id}/complete`)
           .set('Cookie', campusAdminCookie)
-          .send({ allowUnresolvedTasks: true });
+          .send({
+            rolloverDecisions: davidOpenTasks.map((t) => ({
+              taskId: t._id.toString(),
+              action: 'KEEP_OPEN',
+            })),
+          });
 
         expect(res.status).toBe(200);
         expect(res.body.success).toBe(true);

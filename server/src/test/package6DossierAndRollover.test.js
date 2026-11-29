@@ -500,6 +500,15 @@ describe('Package 6 Wave 1: Outgoing Term Dossier, Knowledge Review & Transactio
       .send({ reviewNotes: 'Reviewed and confirmed access.' });
     expect(ackRes.status).toBe(200);
 
+    // 0. Blanket allowUnresolvedTasks bypass MUST be rejected strictly by schema validation
+    const bypassAttempt = await request(app)
+      .post(`/api/v1/clubs/${clubA._id}/handovers/${handoverId}/complete`)
+      .set('Cookie', ownerCookie)
+      .send({ allowUnresolvedTasks: true });
+    expect(bypassAttempt.status).toBe(400);
+    expect(bypassAttempt.body.error.code).toBe('VALIDATION_ERROR');
+    expect((await Handover.findById(handoverId)).status).toBe('ACKNOWLEDGED');
+
     // 1. Completing WITHOUT decision for ambiguousTask -> 409 AND atomic rollback (autoTask & handover remain untouched!)
     const blockedComplete = await request(app)
       .post(`/api/v1/clubs/${clubA._id}/handovers/${handoverId}/complete`)
@@ -565,7 +574,7 @@ describe('Package 6 Wave 1: Outgoing Term Dossier, Knowledge Review & Transactio
     const dupComplete = await request(app)
       .post(`/api/v1/clubs/${clubA._id}/handovers/${handoverId}/complete`)
       .set('Cookie', ownerCookie)
-      .send({ allowUnresolvedTasks: true });
+      .send({});
     expect(dupComplete.status).toBe(400);
     expect(dupComplete.body.error.code).toBe('HANDOVER_ALREADY_COMPLETED');
     expect((await EventTask.findById(autoTaskReview._id)).assignmentHistory).toHaveLength(1);

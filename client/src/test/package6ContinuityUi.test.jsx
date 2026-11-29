@@ -536,4 +536,97 @@ describe('Package 6 Wave 1: Continuity Intelligence UI Workflows', () => {
       ]);
     });
   });
+
+  it('enforces capability-based hiding in KnowledgeBase & HandoverCenter and surfaces continuity error/REASSIGN_MANUAL validation', async () => {
+    // 1. KnowledgeBase: user with knowledge.create ONLY (no knowledge.edit) must NOT see Mark as Reviewed or Edit Document
+    global.fetch.mockImplementation(async (url) => {
+      if (url.includes('/knowledge')) {
+        return jsonRes({
+          success: true,
+          data: {
+            items: [
+              {
+                _id: 'k1',
+                title: 'Lab Protocol SOP',
+                category: 'SOP',
+                content: 'Check ventilation.',
+                version: 1,
+                updatedAt: '2026-10-01T00:00:00.000Z',
+                lastReviewedAt: null,
+                authorId: { _id: 'u1', fullName: 'Ada Lovelace' },
+              },
+            ],
+            pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+          },
+        });
+      }
+      if (url.includes('/attachments')) {
+        return jsonRes({ success: true, data: { attachments: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } } });
+      }
+      return jsonRes({ success: true, data: {} });
+    });
+
+    const { unmount } = renderWithCtx(<KnowledgeBase />, {
+      route: '/clubs/club1/knowledge',
+      routePath: '/clubs/:clubId/knowledge',
+      authValue: {
+        user: { _id: 'u1', fullName: 'Creator User', campusRole: 'STUDENT' },
+        activeClub: { _id: 'club1' },
+        memberships: [],
+        hasClubCapability: (cap) => cap === 'knowledge.create' || cap === 'knowledge.view',
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Lab Protocol SOP').length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByRole('button', { name: /Mark as Reviewed/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Edit Document/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add SOP or Playbook/i })).toBeInTheDocument();
+    unmount();
+
+    // 2. ClubDashboard 500 error on readiness shows visible error banner with Reload action
+    global.fetch.mockImplementation(async (url) => {
+      if (url === '/api/v1/clubs/club1') {
+        return jsonRes({ success: true, data: { club: { _id: 'club1', name: 'Robotics', code: 'ROBO' }, leadership: [], positions: [], metrics: {} } });
+      }
+      if (url.includes('/continuity/readiness')) {
+        return jsonRes({ success: false, error: { code: 'SERVER_ERROR', message: 'Continuity database offline' } }, false, 500);
+      }
+      return jsonRes({ success: true, data: { events: [], tasks: [] } });
+    });
+
+    const { unmount: u2 } = renderWithCtx(<ClubDashboard />, {
+      route: '/clubs/club1',
+      routePath: '/clubs/:clubId',
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Continuity database offline');
+    });
+    u2();
+
+    // 3. HandoverCenter hides Generate Outgoing Dossier for Campus Admin
+    global.fetch.mockImplementation(async (url) => {
+      if (url.includes('/handovers?')) return jsonRes({ success: true, data: { handovers: [] } });
+      if (url.includes('/terms')) return jsonRes({ success: true, data: { terms: [] } });
+      return jsonRes({ success: true, data: { members: [] } });
+    });
+
+    renderWithCtx(<HandoverCenter />, {
+      route: '/clubs/club1/handover',
+      routePath: '/clubs/:clubId/handover',
+      authValue: {
+        user: { _id: 'adm1', fullName: 'Carl Admin', campusRole: 'CAMPUS_ADMIN', campusId: { _id: 'c1' } },
+        activeClub: { _id: 'club1' },
+        memberships: [],
+        hasClubCapability: () => true,
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Leadership Handover Center/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /Generate Outgoing Dossier/i })).not.toBeInTheDocument();
+  });
 });
