@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { isAttachmentsEnabled } from '../lib/features';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -49,6 +50,7 @@ export function HandoverCenter() {
   const { clubId } = useParams();
   const { user, hasClubCapability } = useAuth();
   const { addToast } = useToast();
+  const attachmentsEnabled = isAttachmentsEnabled();
 
   const isCampusAdmin = user?.campusRole === 'CAMPUS_ADMIN';
   const canManageOperationalDossier =
@@ -980,7 +982,7 @@ export function HandoverCenter() {
                   )}
 
                   <div className="flex justify-end gap-2 pt-3 border-t border-border">
-                    {activeSectionKey !== 'importantDocuments' && (
+                    {attachmentsEnabled && activeSectionKey !== 'importantDocuments' && (
                       <Button
                         type="button"
                         size="sm"
@@ -996,7 +998,7 @@ export function HandoverCenter() {
                   </div>
                 </div>
 
-                {activeSectionKey === 'importantDocuments' && activeHandover?._id && (
+                {attachmentsEnabled && activeSectionKey === 'importantDocuments' && activeHandover?._id && (
                   <div className="mt-6 pt-5 border-t border-border">
                     <AttachmentManager
                       clubId={clubId}
@@ -1504,10 +1506,12 @@ export function HandoverCenter() {
                   <span className="text-[10px] text-charcoal-500 block">Playbooks</span>
                   <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.knowledgeCount ?? 0}</strong>
                 </div>
-                <div className="p-2 rounded border border-border bg-subtle/40">
-                  <span className="text-[10px] text-charcoal-500 block">Files</span>
-                  <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.attachmentsCount ?? 0}</strong>
-                </div>
+                {attachmentsEnabled && (
+                  <div className="p-2 rounded border border-border bg-subtle/40">
+                    <span className="text-[10px] text-charcoal-500 block">Files</span>
+                    <strong className="text-sm text-charcoal-900">{dossierPreview.summary?.attachmentsCount ?? 0}</strong>
+                  </div>
+                )}
               </div>
 
               {(dossierPreview.missingInformation?.length || 0) > 0 && (

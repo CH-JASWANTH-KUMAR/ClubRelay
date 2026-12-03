@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { isAttachmentsEnabled } from '../lib/features';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -532,14 +533,16 @@ export function KnowledgeBase() {
                   </div>
                 </Card>
 
-                <AttachmentManager
-                  clubId={clubId}
-                  parentType="KNOWLEDGE"
-                  parentId={selectedItem._id}
-                  canUpload={canEditKnowledge}
-                  canDelete={canDeleteAttachments}
-                  title="Supporting Documents & Playbook Files"
-                />
+                {isAttachmentsEnabled() && (
+                  <AttachmentManager
+                    clubId={clubId}
+                    parentType="KNOWLEDGE"
+                    parentId={selectedItem._id}
+                    canUpload={canEditKnowledge}
+                    canDelete={canDeleteAttachments}
+                    title="Supporting Documents & Playbook Files"
+                  />
+                )}
               </>
             ) : (
               <Card className="h-48 flex items-center justify-center text-xs text-charcoal-400">

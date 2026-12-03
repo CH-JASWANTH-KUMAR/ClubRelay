@@ -11,6 +11,7 @@ import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { PageHeader } from '../components/layout/PageHeader';
 import { AttachmentManager } from '../components/attachments/AttachmentManager';
+import { isAttachmentsEnabled } from '../lib/features';
 import { EventOperationsTab } from '../components/events/EventOperationsTab';
 import { useAnimeScope } from '../hooks/useAnimeScope';
 import {
@@ -73,6 +74,8 @@ export function EventDetail() {
   const { clubId, eventId } = useParams();
   const auth = useContext(AuthContext);
   const { addToast } = useToast();
+  const attachmentsEnabled = isAttachmentsEnabled();
+  const visibleTabs = attachmentsEnabled ? TABS : TABS.filter((tab) => tab.key !== 'documents');
 
   const [eventData, setEventData] = useState(null);
   const [tasks, setTasks] = useState([]);
@@ -693,7 +696,7 @@ export function EventDetail() {
 
       {/* 7 Interactive Cockpit Tabs */}
       <div className="flex items-center gap-1 border-b border-border pb-1 overflow-x-auto text-xs font-medium">
-        {TABS.map((tab) => {
+        {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.key;
           return (
@@ -1185,7 +1188,7 @@ export function EventDetail() {
         )}
 
         {/* TAB 6: DOCUMENTS */}
-        {activeTab === 'documents' && (
+        {attachmentsEnabled && activeTab === 'documents' && (
           <AttachmentManager
             clubId={effectiveClubId}
             parentType="EVENT"

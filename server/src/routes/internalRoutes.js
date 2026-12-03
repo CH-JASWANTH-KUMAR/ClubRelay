@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import { env } from '../config/env.js';
+import { requireAttachmentsEnabled } from '../middleware/featureFlags.js';
 import { dispatchOutboxBatch } from '../services/emailService.js';
 import { cleanOrphanedAttachments } from '../services/attachmentCleanupService.js';
 import { applyScanVerdict } from '../controllers/attachmentController.js';
@@ -55,7 +56,7 @@ router.post('/email/dispatch', requireWorkerSecret, async (req, res, next) => {
   }
 });
 
-router.post('/attachments/cleanup', requireWorkerSecret, async (req, res, next) => {
+router.post('/attachments/cleanup', requireWorkerSecret, requireAttachmentsEnabled, async (req, res, next) => {
   try {
     const apply = req.body?.apply === true;
     const clubId = req.body?.clubId || null;
@@ -73,6 +74,6 @@ router.post('/attachments/cleanup', requireWorkerSecret, async (req, res, next) 
   }
 });
 
-router.post('/attachments/:attachmentId/scan-result', requireWorkerSecret, applyScanVerdict);
+router.post('/attachments/:attachmentId/scan-result', requireWorkerSecret, requireAttachmentsEnabled, applyScanVerdict);
 
 export default router;

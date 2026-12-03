@@ -4,6 +4,11 @@
 
 ClubRelay stores attachments in **private** S3-compatible object storage using short-lived presigned upload (`PUT`) and download (`GET`) URLs so binary payloads never buffer in Express or serverless function memory (`api/index.js`).
 
+> **Optional Initial Deployment Mode (No R2/S3 Required):**
+> - **Backend:** `ATTACHMENTS_ENABLED` defaults to `false` when `NODE_ENV=production` (and `true` in `development`/`test`). When `ATTACHMENTS_ENABLED=false`, Express starts in production without requiring `STORAGE_PROVIDER`, `STORAGE_BUCKET`, `STORAGE_ENDPOINT`, or R2/S3 keys, and all attachment endpoints return `503 ATTACHMENTS_DISABLED`.
+> - **Frontend (Vercel):** Set `VITE_ATTACHMENTS_ENABLED=false` in Vercel environment variables to hide attachment upload/download panels cleanly until R2 is configured.
+> - **Enabling Later:** Provision your private R2 or S3 bucket below, set `ATTACHMENTS_ENABLED=true` on the backend (Render) along with the required `STORAGE_*` variables, and set `VITE_ATTACHMENTS_ENABLED=true` (or unset it) on Vercel.
+
 > **Verification Distinction:**
 > - **Implemented:** `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` provider abstraction (`server/src/services/storageService.js`), `MockStorageProvider`, and unit/integration verification via mock storage & deterministic scanner hooks.
 > - **Pending External Staging Verification:** Live presigned `PUT`/`GET` round-trips against a provisioned AWS S3 or Cloudflare R2 bucket once staging credentials, bucket CORS, and optional antivirus webhooks are supplied.

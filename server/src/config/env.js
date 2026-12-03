@@ -58,6 +58,8 @@ export const envSchema = z
     EMAIL_WORKER_SECRET: z.string().optional().default(''),
     PLATFORM_ADMIN_BOOTSTRAP_ENABLED: z.string().optional().default('false'),
     PLATFORM_ADMIN_BOOTSTRAP_SECRET: z.string().optional().default(''),
+    // Feature Flags
+    ATTACHMENTS_ENABLED: z.enum(['true', 'false']).transform((v) => v === 'true'),
     // Object Storage Configuration
     STORAGE_PROVIDER: z.enum(['mock', 's3', 'r2']).default('mock'),
     STORAGE_BUCKET: z.string().trim().optional().default(''),
@@ -177,7 +179,7 @@ export const envSchema = z
   )
   .refine(
     (data) => {
-      if (data.NODE_ENV === 'production') {
+      if (data.NODE_ENV === 'production' && data.ATTACHMENTS_ENABLED) {
         if (!data.STORAGE_PROVIDER || data.STORAGE_PROVIDER === 'mock') return false;
         if (!data.STORAGE_BUCKET || data.STORAGE_BUCKET.trim().length < 3) return false;
         if (!data.STORAGE_REGION || data.STORAGE_REGION.trim().length < 2) return false;
@@ -210,6 +212,9 @@ export const envSchema = z
   )
   .refine(
     (data) => {
+      if (!data.ATTACHMENTS_ENABLED) {
+        return true;
+      }
       if (data.NODE_ENV === 'production' && data.STORAGE_REQUIRE_SCAN === 'true' && data.STORAGE_SCAN_PROVIDER === 'mock') {
         return false;
       }
@@ -295,7 +300,16 @@ export function validateEnvironment(sourceEnv = process.env) {
   const nodeEnv = sourceEnv.NODE_ENV || 'development';
   const isProd = nodeEnv === 'production';
 
-  const storageProvider = sourceEnv.STORAGE_PROVIDER || (isProd ? 's3' : 'mock');
+  const rawAttachmentsEnabled =
+    sourceEnv.ATTACHMENTS_ENABLED !== undefined && String(sourceEnv.ATTACHMENTS_ENABLED).trim() !== ''
+      ? String(sourceEnv.ATTACHMENTS_ENABLED).trim().toLowerCase()
+      : isProd
+        ? 'false'
+        : 'true';
+  const attachmentsEnabled = rawAttachmentsEnabled === 'true';
+
+  const storageProvider =
+    sourceEnv.STORAGE_PROVIDER || (isProd && attachmentsEnabled ? 's3' : 'mock');
 
   const raw = {
     NODE_ENV: nodeEnv,
@@ -326,8 +340,10 @@ export function validateEnvironment(sourceEnv = process.env) {
     EMAIL_WORKER_SECRET: sourceEnv.EMAIL_WORKER_SECRET || '',
     PLATFORM_ADMIN_BOOTSTRAP_ENABLED: sourceEnv.PLATFORM_ADMIN_BOOTSTRAP_ENABLED || 'false',
     PLATFORM_ADMIN_BOOTSTRAP_SECRET: sourceEnv.PLATFORM_ADMIN_BOOTSTRAP_SECRET || '',
+    ATTACHMENTS_ENABLED: rawAttachmentsEnabled,
     STORAGE_PROVIDER: storageProvider,
-    STORAGE_BUCKET: sourceEnv.STORAGE_BUCKET || (isProd ? '' : 'clubrelay-local-mock'),
+    STORAGE_BUCKET:
+      sourceEnv.STORAGE_BUCKET || (isProd && attachmentsEnabled ? '' : 'clubrelay-local-mock'),
     STORAGE_REGION:
       sourceEnv.STORAGE_REGION || (storageProvider === 'r2' ? 'auto' : 'us-east-1'),
     STORAGE_ENDPOINT: sourceEnv.STORAGE_ENDPOINT || '',

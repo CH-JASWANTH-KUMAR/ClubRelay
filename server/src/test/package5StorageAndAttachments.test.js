@@ -291,6 +291,7 @@ describe('Package 5: Object Storage, Presigned Upload/Download, Security & Orpha
       EMAIL_FROM: 'ClubRelay <noreply@clubrelay.edu>',
       RESEND_API_KEY: 're_test_valid_placeholder_key',
       CLIENT_ORIGIN: 'https://clubrelay.edu',
+      ATTACHMENTS_ENABLED: 'true',
       STORAGE_PROVIDER: 'mock',
     });
     expect(prodMock.success).toBe(false);
@@ -305,6 +306,7 @@ describe('Package 5: Object Storage, Presigned Upload/Download, Security & Orpha
       EMAIL_FROM: 'ClubRelay <noreply@clubrelay.edu>',
       RESEND_API_KEY: 're_test_valid_placeholder_key',
       CLIENT_ORIGIN: 'https://clubrelay.edu',
+      ATTACHMENTS_ENABLED: 'true',
       STORAGE_PROVIDER: 'r2',
       STORAGE_BUCKET: 'clubrelay-r2',
       STORAGE_REGION: 'auto',

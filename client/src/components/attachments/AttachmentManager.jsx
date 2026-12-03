@@ -11,6 +11,7 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../../lib/apiClient';
+import { isAttachmentsEnabled } from '../../lib/features';
 import { useToast } from '../../context/ToastContext';
 import { Card, CardHeader } from '../ui/Card';
 import { Button } from '../ui/Button';
@@ -39,6 +40,8 @@ export function AttachmentManager({
 }) {
   const { addToast } = useToast();
   const fileInputRef = useRef(null);
+  const attachmentsEnabled = isAttachmentsEnabled();
+  const [disabledByServer, setDisabledByServer] = useState(false);
 
   const [attachments, setAttachments] = useState([]);
   const [pagination, setPagination] = useState(null);
@@ -80,6 +83,11 @@ export function AttachmentManager({
         }
       } catch (err) {
         if (err?.code === 'ABORT_ERROR') return;
+        if (err?.code === 'ATTACHMENTS_DISABLED') {
+          setDisabledByServer(true);
+          setAttachments([]);
+          return;
+        }
         setAttachments([]);
         setLoadError(getApiErrorMessage(err, 'Unable to load attachments.'));
       } finally {
@@ -94,10 +102,14 @@ export function AttachmentManager({
   }, [clubId, parentType, parentId]);
 
   useEffect(() => {
+    if (!attachmentsEnabled || disabledByServer) {
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     fetchAttachments(controller.signal);
     return () => controller.abort();
-  }, [fetchAttachments]);
+  }, [attachmentsEnabled, disabledByServer, fetchAttachments]);
 
   const handleFileUpload = async (file) => {
     if (!file || uploading || !canUpload) return;
@@ -256,6 +268,10 @@ export function AttachmentManager({
       </Badge>
     );
   };
+
+  if (!attachmentsEnabled || disabledByServer) {
+    return null;
+  }
 
   return (
     <Card className="space-y-4">
