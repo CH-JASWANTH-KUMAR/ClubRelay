@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { ArrowLeft, Eye, EyeOff, CheckCircle2, AlertCircle, Loader2, Check } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { isEmailEnabled } from '../lib/features';
 import { useMediaQuery } from '../components/marketing/hooks/useMediaQuery';
 import { BrandLockup } from '../components/brand/BrandLockup';
 import { RelayMascot } from '../components/brand/RelayMascot';
@@ -441,7 +442,11 @@ export function Login({ initialTab = 'login' }) {
 
       skipNextFocusResetRef.current = true;
       setMascotEvent('signup_success');
-      setSuccessMessage('Account created. Sign in to continue.');
+      setSuccessMessage(
+        isEmailEnabled()
+          ? 'Account created. Sign in to continue.'
+          : 'Account created without email verification because email delivery is temporarily disabled. Sign in to continue.'
+      );
       setSignInEmail(normalizedSignUpEmail);
       setSignInPassword('');
       setSignUpPassword('');
@@ -724,12 +729,14 @@ export function Login({ initialTab = 'login' }) {
                     >
                       Forgot password?
                     </Link>
-                    <Link
-                      to="/verify-email"
-                      className="text-ink-500 hover:text-brand-600 font-medium transition-colors"
-                    >
-                      Verify email
-                    </Link>
+                    {isEmailEnabled() && (
+                      <Link
+                        to="/verify-email"
+                        className="text-ink-500 hover:text-brand-600 font-medium transition-colors"
+                      >
+                        Verify email
+                      </Link>
+                    )}
                   </div>
 
                   <button
@@ -747,6 +754,15 @@ export function Login({ initialTab = 'login' }) {
             {/* Create Account Tab Panel */}
             {activeTab === 'register' && (
               <div id="panel-register" role="tabpanel" aria-labelledby="tab-register">
+                {!isEmailEnabled() && (
+                  <div
+                    role="status"
+                    className="mb-3 rounded-xl border border-sunshine-300 bg-sunshine-50/70 px-3 py-2 text-[11px] text-ink-800 leading-relaxed"
+                  >
+                    Email delivery is currently disabled for this showcase. New accounts are created as{' '}
+                    <strong>unverified</strong> and can sign in immediately without an email verification link.
+                  </div>
+                )}
                 <form className="space-y-3" onSubmit={handleSignUpSubmit} noValidate>
                   <div>
                     <label htmlFor="signup-name" className="block text-xs font-semibold text-ink-700 mb-1">

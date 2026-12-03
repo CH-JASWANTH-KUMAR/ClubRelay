@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import { env } from '../config/env.js';
-import { requireAttachmentsEnabled } from '../middleware/featureFlags.js';
+import { requireAttachmentsEnabled, requireEmailEnabled } from '../middleware/featureFlags.js';
 import { dispatchOutboxBatch } from '../services/emailService.js';
 import { cleanOrphanedAttachments } from '../services/attachmentCleanupService.js';
 import { applyScanVerdict } from '../controllers/attachmentController.js';
@@ -39,7 +39,7 @@ function requireWorkerSecret(req, res, next) {
   return next();
 }
 
-router.post('/email/dispatch', requireWorkerSecret, async (req, res, next) => {
+router.post('/email/dispatch', requireWorkerSecret, requireEmailEnabled, async (req, res, next) => {
   try {
     const limit = Math.min(Math.max(Number.parseInt(req.body?.limit || '25', 10) || 25, 1), 100);
     const processed = await dispatchOutboxBatch({ limit });

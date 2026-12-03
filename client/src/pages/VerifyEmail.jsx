@@ -2,11 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { MailCheck, CheckCircle2, AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { isEmailEnabled } from '../lib/features';
 import { useAuth } from '../context/AuthContext';
 import { BrandLockup } from '../components/brand/BrandLockup';
 import { Button } from '../components/ui/Button';
 
 export function VerifyEmail() {
+  const emailEnabled = isEmailEnabled();
   const [searchParams] = useSearchParams();
   const { user, refreshUser } = useAuth();
   const urlToken = searchParams.get('token') || '';
@@ -44,11 +46,11 @@ export function VerifyEmail() {
   };
 
   useEffect(() => {
-    if (urlToken && !attemptedAutoVerifyRef.current) {
+    if (emailEnabled && urlToken && !attemptedAutoVerifyRef.current) {
       attemptedAutoVerifyRef.current = true;
       runVerification(urlToken);
     }
-  }, [urlToken]);
+  }, [emailEnabled, urlToken]);
 
   const handleResend = async (e) => {
     e?.preventDefault();
@@ -89,6 +91,26 @@ export function VerifyEmail() {
             </div>
           </div>
 
+          {!emailEnabled ? (
+            <div className="space-y-4">
+              <div
+                role="status"
+                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-sunshine-50 border border-sunshine-300 text-xs text-ink-800"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-sunshine-800" />
+                <span>
+                  Email verification is temporarily unavailable because transactional email delivery is disabled.
+                </span>
+              </div>
+              <Link
+                to={user ? '/onboarding' : '/login'}
+                className="w-full h-11 inline-flex items-center justify-center rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold"
+              >
+                {user ? 'Continue to Workspace' : 'Sign In'}
+              </Link>
+            </div>
+          ) : (
+            <>
           {status === 'verifying' && (
             <div className="py-6 text-center text-xs text-mutedSlate flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-brand-600" />
@@ -174,6 +196,8 @@ export function VerifyEmail() {
                   </Button>
                 </form>
               </div>
+            </>
+          )}
             </>
           )}
         </div>

@@ -225,6 +225,7 @@ describe('Package 4: Transactional Email, Account Lifecycle, JWT Revocation & CS
         CSRF_SECRET: 'csrf_secret_minimum_32_characters_long!',
         EMAIL_OUTBOX_ENCRYPTION_KEY: 'outbox_secret_minimum_32_characters_long!',
         CLIENT_ORIGIN: 'https://app.clubrelay.edu',
+        EMAIL_ENABLED: 'true',
         EMAIL_PROVIDER: 'resend',
         EMAIL_FROM: 'ClubRelay <noreply@clubrelay.edu>',
         RESEND_API_KEY: '',
@@ -238,6 +239,7 @@ describe('Package 4: Transactional Email, Account Lifecycle, JWT Revocation & CS
         CSRF_SECRET: 'csrf_secret_minimum_32_characters_long!',
         EMAIL_OUTBOX_ENCRYPTION_KEY: 'outbox_secret_minimum_32_characters_long!',
         CLIENT_ORIGIN: 'https://app.clubrelay.edu',
+        EMAIL_ENABLED: 'true',
         EMAIL_PROVIDER: 'mock',
         EMAIL_FROM: 'ClubRelay <noreply@clubrelay.edu>',
       });

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { isEmailEnabled } from '../lib/features';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
@@ -207,6 +208,8 @@ export function Members() {
       const deliveryMsg =
         json.data?.deliveryStatus === 'SENT'
           ? 'Email invitation delivered.'
+          : json.data?.deliveryStatus === 'EMAIL_DISABLED'
+          ? 'Email delivery is temporarily unavailable — share the generated invite link manually.'
           : 'Invitation created and queued for delivery.';
       addToast(`Invitation issued for ${inviteForm.email.trim()}. ${deliveryMsg}`, 'success');
       setInviteForm({ email: '', positionId: '', message: '' });
@@ -904,13 +907,15 @@ export function Members() {
                   </div>
                   {inv.status === 'PENDING' && (
                     <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleResendInvite(inv._id)}
-                      >
-                        Resend
-                      </Button>
+                      {isEmailEnabled() && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleResendInvite(inv._id)}
+                        >
+                          Resend
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"

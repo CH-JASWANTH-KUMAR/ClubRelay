@@ -50,7 +50,8 @@ export const envSchema = z
     GITHUB_CLIENT_ID: z.string().optional(),
     GITHUB_CLIENT_SECRET: z.string().optional(),
     GITHUB_CALLBACK_URL: z.string().optional(),
-    EMAIL_PROVIDER: z.enum(['mock', 'resend']).default('mock'),
+    EMAIL_ENABLED: z.enum(['true', 'false']).transform((v) => v === 'true'),
+    EMAIL_PROVIDER: z.enum(['mock', 'resend', 'disabled']).default('mock'),
     EMAIL_FROM: z.string().trim().optional().default(''),
     EMAIL_REPLY_TO: z.string().trim().optional().default(''),
     RESEND_API_KEY: z.string().optional().default(''),
@@ -119,7 +120,7 @@ export const envSchema = z
   )
   .refine(
     (data) => {
-      if (data.NODE_ENV === 'production') {
+      if (data.NODE_ENV === 'production' && data.EMAIL_ENABLED) {
         return (
           !!data.EMAIL_OUTBOX_ENCRYPTION_KEY &&
           data.EMAIL_OUTBOX_ENCRYPTION_KEY.length >= 32 &&
@@ -136,7 +137,7 @@ export const envSchema = z
   )
   .refine(
     (data) => {
-      if (data.NODE_ENV === 'test' && data.EMAIL_PROVIDER !== 'mock') {
+      if (data.NODE_ENV === 'test' && data.EMAIL_ENABLED && data.EMAIL_PROVIDER !== 'mock') {
         return false;
       }
       return true;
@@ -149,12 +150,13 @@ export const envSchema = z
   .refine(
     (data) => {
       if (data.NODE_ENV === 'production') {
-        if (!data.EMAIL_PROVIDER || data.EMAIL_PROVIDER === 'mock') return false;
+        if (!data.EMAIL_ENABLED) return true;
+        if (!data.EMAIL_PROVIDER || data.EMAIL_PROVIDER !== 'resend') return false;
         if (!data.EMAIL_FROM || data.EMAIL_FROM.length < 3 || data.EMAIL_FROM.includes('localhost')) return false;
-        if (data.EMAIL_PROVIDER === 'resend' && (!data.RESEND_API_KEY || data.RESEND_API_KEY.trim().length < 10)) {
+        if (!data.RESEND_API_KEY || data.RESEND_API_KEY.trim().length < 10) {
           return false;
         }
-      } else if (!data.EMAIL_FROM || data.EMAIL_FROM.length < 3) {
+      } else if (data.EMAIL_ENABLED && (!data.EMAIL_FROM || data.EMAIL_FROM.length < 3)) {
         return false;
       }
       return true;
@@ -300,6 +302,14 @@ export function validateEnvironment(sourceEnv = process.env) {
   const nodeEnv = sourceEnv.NODE_ENV || 'development';
   const isProd = nodeEnv === 'production';
 
+  const rawEmailEnabled =
+    sourceEnv.EMAIL_ENABLED !== undefined && String(sourceEnv.EMAIL_ENABLED).trim() !== ''
+      ? String(sourceEnv.EMAIL_ENABLED).trim().toLowerCase()
+      : isProd
+        ? 'false'
+        : 'true';
+  const emailEnabled = rawEmailEnabled === 'true';
+
   const rawAttachmentsEnabled =
     sourceEnv.ATTACHMENTS_ENABLED !== undefined && String(sourceEnv.ATTACHMENTS_ENABLED).trim() !== ''
       ? String(sourceEnv.ATTACHMENTS_ENABLED).trim().toLowerCase()
@@ -329,14 +339,15 @@ export function validateEnvironment(sourceEnv = process.env) {
     GITHUB_CLIENT_ID: sourceEnv.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: sourceEnv.GITHUB_CLIENT_SECRET,
     GITHUB_CALLBACK_URL: sourceEnv.GITHUB_CALLBACK_URL,
+    EMAIL_ENABLED: rawEmailEnabled,
     EMAIL_PROVIDER:
-      sourceEnv.EMAIL_PROVIDER || (isProd ? 'resend' : 'mock'),
+      sourceEnv.EMAIL_PROVIDER || (isProd ? (emailEnabled ? 'resend' : 'disabled') : 'mock'),
     EMAIL_FROM:
       sourceEnv.EMAIL_FROM || (isProd ? '' : 'ClubRelay <noreply@localhost>'),
     EMAIL_REPLY_TO: sourceEnv.EMAIL_REPLY_TO || '',
     RESEND_API_KEY: sourceEnv.RESEND_API_KEY || '',
     EMAIL_OUTBOX_ENCRYPTION_KEY:
-      sourceEnv.EMAIL_OUTBOX_ENCRYPTION_KEY || (isProd ? undefined : devFallbackOutboxKey),
+      sourceEnv.EMAIL_OUTBOX_ENCRYPTION_KEY || (isProd ? '' : devFallbackOutboxKey),
     EMAIL_WORKER_SECRET: sourceEnv.EMAIL_WORKER_SECRET || '',
     PLATFORM_ADMIN_BOOTSTRAP_ENABLED: sourceEnv.PLATFORM_ADMIN_BOOTSTRAP_ENABLED || 'false',
     PLATFORM_ADMIN_BOOTSTRAP_SECRET: sourceEnv.PLATFORM_ADMIN_BOOTSTRAP_SECRET || '',

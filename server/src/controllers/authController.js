@@ -197,7 +197,8 @@ export async function register(req, res, next) {
       }
 
       const passwordHash = await User.hashPassword(data.password);
-      const rawVerifyToken = generateOpaqueToken(32);
+      const emailEnabled = env.EMAIL_ENABLED;
+      const rawVerifyToken = emailEnabled ? generateOpaqueToken(32) : null;
 
       const session = await mongoose.startSession();
       try {
@@ -215,27 +216,33 @@ export async function register(req, res, next) {
                 campusRole: 'STUDENT',
                 platformRole: 'NONE',
                 isEmailVerified: false,
-                emailVerificationRequired: true,
-                emailVerificationTokenHash: hashOpaqueToken(rawVerifyToken),
-                emailVerificationExpiresAt: verificationExpiresAt,
-                emailVerificationLastSentAt: now,
+                emailVerificationRequired: emailEnabled,
+                ...(emailEnabled
+                  ? {
+                      emailVerificationTokenHash: hashOpaqueToken(rawVerifyToken),
+                      emailVerificationExpiresAt: verificationExpiresAt,
+                      emailVerificationLastSentAt: now,
+                    }
+                  : {}),
               },
             ],
             { session }
           );
 
-          await enqueueEmail({
-            recipient: emailLower,
-            template: 'VERIFY_EMAIL',
-            payload: {
-              fullName: created.fullName,
-              token: rawVerifyToken,
-              expiresInHours: 24,
-            },
-            campusId: null,
-            userId: created._id,
-            session,
-          });
+          if (emailEnabled) {
+            await enqueueEmail({
+              recipient: emailLower,
+              template: 'VERIFY_EMAIL',
+              payload: {
+                fullName: created.fullName,
+                token: rawVerifyToken,
+                expiresInHours: 24,
+              },
+              campusId: null,
+              userId: created._id,
+              session,
+            });
+          }
 
           await AuditLog.create(
             [
@@ -245,7 +252,7 @@ export async function register(req, res, next) {
                 action: 'USER_REGISTERED',
                 targetType: 'User',
                 targetId: created._id,
-                metadata: { accountType: 'PERSONAL' },
+                metadata: { accountType: 'PERSONAL', emailEnabled },
               },
             ],
             { session }
@@ -255,14 +262,20 @@ export async function register(req, res, next) {
         await session.endSession();
       }
 
-      await dispatchOutboxBatch({ limit: 5 });
+      if (emailEnabled) {
+        await dispatchOutboxBatch({ limit: 5 });
+      }
 
       return res.status(201).json({
         success: true,
-        message: 'Account created. Sign in to continue.',
+        message: emailEnabled
+          ? 'Account created. Sign in to continue.'
+          : 'Account created without email verification because email delivery is temporarily disabled. Sign in to continue.',
         data: {
           registered: true,
-          verificationSent: true,
+          verificationSent: emailEnabled,
+          emailEnabled,
+          emailVerificationRequired: emailEnabled,
           campus: null,
           accountType: 'PERSONAL',
         },
@@ -320,7 +333,8 @@ export async function register(req, res, next) {
     }
 
     const passwordHash = await User.hashPassword(data.password);
-    const rawVerifyToken = generateOpaqueToken(32);
+    const emailEnabled = env.EMAIL_ENABLED;
+    const rawVerifyToken = emailEnabled ? generateOpaqueToken(32) : null;
 
     const session = await mongoose.startSession();
     try {
@@ -337,27 +351,33 @@ export async function register(req, res, next) {
               campusRole: 'STUDENT',
               platformRole: 'NONE',
               isEmailVerified: false,
-              emailVerificationRequired: true,
-              emailVerificationTokenHash: hashOpaqueToken(rawVerifyToken),
-              emailVerificationExpiresAt: verificationExpiresAt,
-              emailVerificationLastSentAt: now,
+              emailVerificationRequired: emailEnabled,
+              ...(emailEnabled
+                ? {
+                    emailVerificationTokenHash: hashOpaqueToken(rawVerifyToken),
+                    emailVerificationExpiresAt: verificationExpiresAt,
+                    emailVerificationLastSentAt: now,
+                  }
+                : {}),
             },
           ],
           { session }
         );
 
-        await enqueueEmail({
-          recipient: emailLower,
-          template: 'VERIFY_EMAIL',
-          payload: {
-            fullName: created.fullName,
-            token: rawVerifyToken,
-            expiresInHours: 24,
-          },
-          campusId: campus._id,
-          userId: created._id,
-          session,
-        });
+        if (emailEnabled) {
+          await enqueueEmail({
+            recipient: emailLower,
+            template: 'VERIFY_EMAIL',
+            payload: {
+              fullName: created.fullName,
+              token: rawVerifyToken,
+              expiresInHours: 24,
+            },
+            campusId: campus._id,
+            userId: created._id,
+            session,
+          });
+        }
 
         await AuditLog.create(
           [
@@ -369,6 +389,7 @@ export async function register(req, res, next) {
               targetId: created._id,
               metadata: {
                 campusId: campus._id.toString(),
+                emailEnabled,
               },
             },
           ],
@@ -379,14 +400,20 @@ export async function register(req, res, next) {
       await session.endSession();
     }
 
-    await dispatchOutboxBatch({ limit: 5 });
+    if (emailEnabled) {
+      await dispatchOutboxBatch({ limit: 5 });
+    }
 
     return res.status(201).json({
       success: true,
-      message: 'Account created. Sign in to continue.',
+      message: emailEnabled
+        ? 'Account created. Sign in to continue.'
+        : 'Account created without email verification because email delivery is temporarily disabled. Sign in to continue.',
       data: {
         registered: true,
-        verificationSent: true,
+        verificationSent: emailEnabled,
+        emailEnabled,
+        emailVerificationRequired: emailEnabled,
         campus: {
           id: campus._id,
           name: campus.name,

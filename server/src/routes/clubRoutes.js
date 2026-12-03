@@ -42,6 +42,7 @@ import {
   createClubTerm,
 } from '../controllers/structureController.js';
 import { requireAuth, requireVerifiedEmail } from '../middleware/auth.js';
+import { requireEmailEnabled } from '../middleware/featureFlags.js';
 import {
   requireClubPermission,
   requireCampusRole,
@@ -211,6 +212,7 @@ router.post(
   '/:clubId/invitations/:invId/resend',
   requireVerifiedEmail,
   requireClubPermission(['members.invite'], { allowCampusAdmin: true }),
+  requireEmailEnabled,
   resendClubInvitation
 );
 router.post(

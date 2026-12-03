@@ -25,6 +25,7 @@ import {
 } from '../services/membershipService.js';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 import { dispatchOutboxBatch, enqueueEmail } from '../services/emailService.js';
+import { env } from '../config/env.js';
 
 const departmentSchema = z
   .object({
@@ -764,7 +765,9 @@ export async function createClubInvitation(req, res, next) {
     });
 
     const dispatchResults = await dispatchOutboxBatch({ limit: 5 });
-    const deliveryStatus = dispatchResults.some((r) => r.status === 'SENT')
+    const deliveryStatus = !env.EMAIL_ENABLED
+      ? 'EMAIL_DISABLED'
+      : dispatchResults.some((r) => r.status === 'SENT')
       ? 'SENT'
       : dispatchResults.some((r) => r.status === 'FAILED')
       ? 'FAILED'
@@ -944,7 +947,9 @@ export async function resendClubInvitation(req, res, next) {
     });
 
     const dispatchResults = await dispatchOutboxBatch({ limit: 5 });
-    const deliveryStatus = dispatchResults.some((r) => r.status === 'SENT')
+    const deliveryStatus = !env.EMAIL_ENABLED
+      ? 'EMAIL_DISABLED'
+      : dispatchResults.some((r) => r.status === 'SENT')
       ? 'SENT'
       : dispatchResults.some((r) => r.status === 'FAILED')
       ? 'FAILED'

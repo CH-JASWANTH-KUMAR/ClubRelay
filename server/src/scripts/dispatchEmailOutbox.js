@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { pathToFileURL } from 'url';
 import { connectDB, disconnectDB } from '../config/db.js';
+import { env } from '../config/env.js';
 import { dispatchOutboxBatch } from '../services/emailService.js';
 
 function parseLimitArg() {
@@ -10,6 +11,11 @@ function parseLimitArg() {
 }
 
 async function runWorker() {
+  if (!env.EMAIL_ENABLED) {
+    console.log('[EmailOutboxWorker] EMAIL_ENABLED=false; skipping outbox dispatch.');
+    return;
+  }
+
   const limit = parseLimitArg();
   await connectDB();
   try {

@@ -25,6 +25,7 @@ import {
   deleteAccount,
 } from '../controllers/accountController.js';
 import { requireAuth } from '../middleware/auth.js';
+import { requireEmailEnabled } from '../middleware/featureFlags.js';
 
 const router = express.Router();
 
@@ -32,10 +33,10 @@ router.get('/csrf-token', getCsrfToken);
 router.get('/providers', getProviders);
 router.post('/login', login);
 router.post('/register', register);
-router.post('/verify-email', verifyEmail);
-router.post('/resend-verification', resendVerification);
-router.post('/forgot-password', forgotPassword);
-router.post('/reset-password', resetPassword);
+router.post('/verify-email', requireEmailEnabled, verifyEmail);
+router.post('/resend-verification', requireEmailEnabled, resendVerification);
+router.post('/forgot-password', requireEmailEnabled, forgotPassword);
+router.post('/reset-password', requireEmailEnabled, resetPassword);
 router.post('/logout', logout);
 router.get('/me', requireAuth, getCurrentUser);
 router.put('/active-club', requireAuth, updateActiveClubPreference);
@@ -44,7 +45,7 @@ router.put('/active-club', requireAuth, updateActiveClubPreference);
 router.post('/change-password', requireAuth, changePassword);
 router.get('/account', requireAuth, getAccountOverview);
 router.patch('/account/profile', requireAuth, updateAccountProfile);
-router.post('/account/change-email', requireAuth, changeAccountEmail);
+router.post('/account/change-email', requireAuth, requireEmailEnabled, changeAccountEmail);
 router.post('/account/deactivate', requireAuth, deactivateAccount);
 router.post('/account/delete', requireAuth, deleteAccount);
 

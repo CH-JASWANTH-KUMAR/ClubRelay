@@ -16,3 +16,19 @@ export function requireAttachmentsEnabled(req, res, next) {
   }
   return next();
 }
+
+/**
+ * Guard email-dependent endpoints when transactional email delivery is disabled.
+ */
+export function requireEmailEnabled(req, res, next) {
+  if (!env.EMAIL_ENABLED) {
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: 'EMAIL_DISABLED',
+        message: 'Email delivery is temporarily unavailable.',
+      },
+    });
+  }
+  return next();
+}

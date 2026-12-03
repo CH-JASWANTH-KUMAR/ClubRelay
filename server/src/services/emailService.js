@@ -110,6 +110,13 @@ class ResendEmailProvider {
 }
 
 export function getActiveEmailProvider() {
+  if (!env.EMAIL_ENABLED) {
+    const err = new Error('Email delivery is temporarily unavailable.');
+    err.code = 'EMAIL_DISABLED';
+    err.statusCode = 503;
+    throw err;
+  }
+
   if (env.NODE_ENV === 'test' || env.EMAIL_PROVIDER === 'mock') {
     if (env.NODE_ENV === 'production') {
       const err = new Error('Mock email provider cannot be used in production.');
@@ -161,6 +168,15 @@ export async function enqueueEmail({
   dedupeKey = undefined,
   session = null,
 }) {
+  if (!env.EMAIL_ENABLED) {
+    return {
+      skipped: true,
+      disabled: true,
+      status: 'EMAIL_DISABLED',
+      code: 'EMAIL_DISABLED',
+    };
+  }
+
   const normalizedRecipient = String(recipient || '').trim().toLowerCase();
   if (!normalizedRecipient) {
     throw new Error('Email recipient is required.');
@@ -209,6 +225,10 @@ export async function enqueueEmail({
  * Atomically claim and dispatch one outbox item.
  */
 export async function processNextOutboxJob({ staleLockMs = 5 * 60 * 1000 } = {}) {
+  if (!env.EMAIL_ENABLED) {
+    return null;
+  }
+
   const now = new Date();
   const staleCutoff = new Date(now.getTime() - staleLockMs);
 
@@ -297,6 +317,10 @@ export async function processNextOutboxJob({ staleLockMs = 5 * 60 * 1000 } = {})
  * Drain up to `limit` due outbox messages synchronously (used by CLI worker, endpoint, or tests).
  */
 export async function dispatchOutboxBatch({ limit = 25 } = {}) {
+  if (!env.EMAIL_ENABLED) {
+    return [];
+  }
+
   const results = [];
   for (let i = 0; i < limit; i += 1) {
     const job = await processNextOutboxJob();
@@ -315,6 +339,10 @@ export async function dispatchOutboxBatch({ limit = 25 } = {}) {
  * Enqueue a job and trigger immediate best-effort delivery without holding any caller transaction open.
  */
 export async function enqueueAndAttemptDelivery(options) {
+  if (!env.EMAIL_ENABLED) {
+    return { outbox: null, deliveryStatus: 'EMAIL_DISABLED', disabled: true };
+  }
+
   const outboxDoc = await enqueueEmail(options);
   let deliveryStatus = 'QUEUED';
 

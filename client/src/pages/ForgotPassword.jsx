@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Mail, ArrowLeft, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/apiClient';
+import { isEmailEnabled } from '../lib/features';
 import { BrandLockup } from '../components/brand/BrandLockup';
 import { Button } from '../components/ui/Button';
 
 export function ForgotPassword() {
+  const emailEnabled = isEmailEnabled();
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submittedMessage, setSubmittedMessage] = useState('');
@@ -54,7 +56,26 @@ export function ForgotPassword() {
             </p>
           </div>
 
-          {submittedMessage ? (
+          {!emailEnabled ? (
+            <div className="space-y-4">
+              <div
+                role="status"
+                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-sunshine-50 border border-sunshine-300 text-xs text-ink-800"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-sunshine-800" />
+                <span>
+                  Email-based password recovery is temporarily unavailable because email delivery is disabled.
+                  If you are signed in, you can change your password in Account Settings.
+                </span>
+              </div>
+              <Link
+                to="/login"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 hover:underline"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Return to Sign In
+              </Link>
+            </div>
+          ) : submittedMessage ? (
             <div className="space-y-4">
               <div
                 role="status"

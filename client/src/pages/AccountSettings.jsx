@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiClient, getApiErrorMessage, resetCsrfCache } from '../lib/apiClient';
+import { isEmailEnabled } from '../lib/features';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
@@ -193,6 +194,7 @@ export function AccountSettings() {
     }
   };
 
+  const emailEnabled = isEmailEnabled();
   const displayAccount = account || user;
   const hasPassword = Boolean(account?.hasPassword);
   const ownedActiveClubCount = account?.ownedActiveClubCount || 0;
@@ -222,6 +224,10 @@ export function AccountSettings() {
                 <Badge variant={isVerified ? 'approved' : 'proposed'} size="sm">
                   {isVerified
                     ? 'Email Verified'
+                    : !emailEnabled
+                    ? displayAccount?.emailVerificationRequired
+                      ? 'Verification Required (Email Delivery Unavailable)'
+                      : 'Unverified (Email Delivery Disabled)'
                     : displayAccount?.emailVerificationRequired
                     ? 'Verification Required'
                     : 'Unverified (Legacy Compatibility)'}
@@ -230,12 +236,14 @@ export function AccountSettings() {
               <p className="text-xs text-mutedSlate">
                 {isVerified
                   ? 'Your primary email address is verified and eligible for full workspace operations.'
+                  : !emailEnabled
+                  ? 'Email delivery is currently disabled, so email ownership cannot be verified right now.'
                   : 'Verify this address so password recovery, invitations, and organization ownership remain protected.'}
               </p>
             </div>
           </div>
 
-          {!isVerified && (
+          {!isVerified && emailEnabled && (
             <Button
               type="button"
               size="sm"
@@ -299,8 +307,17 @@ export function AccountSettings() {
             <Card>
               <CardHeader
                 title="Change Primary Email"
-                subtitle="Changing your email sends a new verification link and notifies your previous address."
+                subtitle={
+                  emailEnabled
+                    ? 'Changing your email sends a new verification link and notifies your previous address.'
+                    : 'Primary email changes are temporarily unavailable while email delivery is disabled.'
+                }
               />
+              {!emailEnabled ? (
+                <p className="text-xs text-mutedSlate">
+                  Email delivery is temporarily unavailable, so changing your primary email address is disabled.
+                </p>
+              ) : (
               <form onSubmit={handleChangeEmail} className="space-y-3">
                 <Input
                   label="New Email Address"
@@ -323,6 +340,7 @@ export function AccountSettings() {
                   {changingEmail ? 'Updating...' : 'Update Email Address'}
                 </Button>
               </form>
+              )}
             </Card>
 
             <Card>

@@ -151,6 +151,21 @@ ClubRelay/
 
 ---
 
+## 🚀 Initial Showcase Deployment Mode (Optional Email & Attachments)
+
+For initial showcase deployments on **Render** (backend) + **Vercel** (frontend) + **MongoDB Atlas** without Resend or Cloudflare R2 credentials:
+
+- **Backend (`NODE_ENV=production`):** Both `EMAIL_ENABLED` and `ATTACHMENTS_ENABLED` default to `false` in production unless explicitly set to `'true'`.
+- **Frontend (Vercel):** Set `VITE_EMAIL_ENABLED=false` and `VITE_ATTACHMENTS_ENABLED=false` in Vercel environment variables.
+
+### Showcase Mode Limitations (`EMAIL_ENABLED=false`)
+- **No verification emails:** Newly registered accounts are created with `isEmailVerified: false` and `emailVerificationRequired: false` so users can sign in and use core workflows immediately, **but email address ownership is not proven**.
+- **No email password recovery:** `/forgot-password` and `/reset-password` return `503 EMAIL_DISABLED`.
+- **No email notifications or email invitations:** In-app notifications continue working; club invitations still generate a manual `inviteUrl` for sharing, while invitation email resends return `503 EMAIL_DISABLED`.
+- **Enabling later:** Configure a verified sender domain and `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_OUTBOX_ENCRYPTION_KEY`, and set `EMAIL_ENABLED=true` (and `VITE_EMAIL_ENABLED=true` on Vercel).
+
+---
+
 ## 📄 License
 MIT License. Built for university student organization continuity.
 

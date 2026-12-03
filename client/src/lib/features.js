@@ -10,3 +10,7 @@ export function parseBooleanFeatureFlag(rawValue, defaultValue = true) {
 export function isAttachmentsEnabled(envOverride = import.meta.env) {
   return parseBooleanFeatureFlag(envOverride?.VITE_ATTACHMENTS_ENABLED, true);
 }
+
+export function isEmailEnabled(envOverride = import.meta.env) {
+  return parseBooleanFeatureFlag(envOverride?.VITE_EMAIL_ENABLED, true);
+}
